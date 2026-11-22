@@ -926,17 +926,15 @@ def _keyed_conn(tmp_path):
     reason.
     """
     conn = db.connect(tmp_path / "catalog.db")
-    conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                 "('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789')")
     for name, key_type in (("Cinder Vale", "steam"),
                            ("Verdant Reach", "uplay")):
         conn.execute(
             "INSERT INTO external_keys "
-            "(gamekey, machine_name, human_name, key_type, raw) "
-            "VALUES ('kv789', ?, ?, ?, ?)",
-            (name.lower().replace(" ", "") + "_" + key_type, name, key_type,
-             json.dumps({"human_name": name, "key_type": key_type})))
+            "(entitlement_id, machine_name, bundle_name, human_name, "
+            "key_type, raw) VALUES (?, ?, 'Humble Game Bundle: Key Vault', "
+            "?, ?, ?)",
+            ("ent-" + name, name.lower().replace(" ", ""), name, key_type,
+             json.dumps({"title": name, "type": key_type})))
     conn.commit()
     import_games.store_games(conn, "steam", [
         {"store_id": "440", "title": "Widget Quest",
@@ -1008,11 +1006,10 @@ def test_a_game_both_keyed_and_activated_is_not_flagged_as_keyed(tmp_path):
 def test_the_same_game_keyed_in_two_bundles_counts_once(tmp_path):
     conn = _keyed_conn(tmp_path)
     try:
-        conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                     "('kv790', 'Bundle One', 'https://example.invalid/kv790')")
-        conn.execute("INSERT INTO external_keys (gamekey, machine_name, "
-                     "human_name, key_type, raw) VALUES ('kv790', "
-                     "'cindervale_steam', 'Cinder Vale', 'steam', NULL)")
+        conn.execute("INSERT INTO external_keys (entitlement_id, "
+                     "machine_name, bundle_name, human_name, key_type, raw) "
+                     "VALUES ('ent-2', 'cindervale', 'Bundle One', "
+                     "'Cinder Vale', 'steam', NULL)")
         conn.commit()
         tier = bundle_preview.preview(conn, _keyed_bundle())["tiers"][0]
     finally:

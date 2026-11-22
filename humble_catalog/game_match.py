@@ -21,6 +21,7 @@ import collections
 
 from rapidfuzz import fuzz, process
 
+from humble_catalog import db
 from humble_catalog.titles import (
     clean_game_title, sequel_mismatch, sort_tokens)
 
@@ -155,10 +156,10 @@ def keyed_games(conn):
     """
     rows = conn.execute(
         "SELECT k.human_name AS human_name, k.key_type AS key_type, "
-        "       b.name AS bundle_name "
-        "FROM external_keys k JOIN bundles b ON b.gamekey = k.gamekey "
+        "       k.bundle_name AS bundle_name "
+        f"FROM {db.keys_table(conn)} k "
         "WHERE k.human_name IS NOT NULL AND k.human_name != '' "
-        "ORDER BY k.human_name, b.name").fetchall()
+        "ORDER BY k.human_name, k.bundle_name").fetchall()
     seen, out = set(), []
     for row in rows:
         normalized = clean_game_title(row["human_name"])

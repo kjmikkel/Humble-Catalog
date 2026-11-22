@@ -3,7 +3,7 @@ from humble_catalog.store import store_order
 
 
 def _seed(conn):
-    conn.execute("INSERT INTO bundles VALUES ('k','B','http://b',NULL)")
+    conn.execute("INSERT INTO bundles VALUES ('B')")
     conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) "
                  "VALUES ('k','2021-01-01T00:00:00','{}')")
     conn.execute("INSERT INTO source_cache (source, query, fetched_at, json) "
@@ -15,7 +15,7 @@ def _seed(conn):
     item_id = cur.lastrowid
     conn.execute("INSERT INTO enrichment (item_id, status) VALUES (?, 'matched')",
                  (item_id,))
-    conn.execute("INSERT INTO item_bundles VALUES (?, 'k')", (item_id,))
+    conn.execute("INSERT INTO item_bundles VALUES (?, 'B')", (item_id,))
     conn.execute("INSERT INTO downloads (item_id, kind, url, formats) "
                  "VALUES (?, 'humble', 'http://d', 'epub')", (item_id,))
     conn.commit()
@@ -160,13 +160,10 @@ def test_reset_keeps_hidden_keys_but_wipes_external_ones(tmp_path):
     # rebuild re-derives the pairs from data still on disk; this cannot,
     # so wiping it would refill the report with rows already resolved.
     conn = db.connect(tmp_path / "t.db")
-    conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                 "('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789')")
     conn.execute("INSERT INTO external_keys "
-                 "(gamekey, machine_name, human_name, key_type, raw) "
-                 "VALUES ('kv789', 'twinlantern_steam', 'Twin Lantern', "
-                 "'steam', '{}')")
+                 "(entitlement_id, machine_name, bundle_name, human_name, "
+                 "key_type, raw) VALUES ('ent-1', 'twinlantern_steam', "
+                 "'Humble Game Bundle: Key Vault', 'Twin Lantern', 'steam', '{}')")
     conn.execute("INSERT INTO hidden_keys (gamekey, machine_name, hidden_at) "
                  "VALUES ('kv789', 'twinlantern_steam', "
                  "'2026-07-31T00:00:00+00:00')")
@@ -176,4 +173,15 @@ def test_reset_keeps_hidden_keys_but_wipes_external_ones(tmp_path):
         "SELECT COUNT(*) c FROM external_keys").fetchone()["c"] == 0
     assert conn.execute(
         "SELECT COUNT(*) c FROM hidden_keys").fetchone()["c"] == 1
+    conn.close()
+
+
+def test_reset_drops_the_legacy_keys_the_migration_kept(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    conn.execute("CREATE TABLE external_keys_legacy (gamekey TEXT, "
+                 "machine_name TEXT, bundle_name TEXT, human_name TEXT, "
+                 "key_type TEXT, raw TEXT)")
+    conn.commit()
+    reset.run(_conn=conn, _input=lambda _prompt: "RESET")
+    assert db.keys_table(conn) == "external_keys"
     conn.close()

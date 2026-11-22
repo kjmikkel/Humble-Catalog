@@ -28,14 +28,12 @@ def _conn(tmp_path):
          "source_timestamp": None}
         for sid, t in (("440", "Widget Quest"), ("220", "Neon Drifter"),
                        ("330", "Starfall Rally"))], "test")
-    conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                 "('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789')")
     conn.execute(
         "INSERT INTO external_keys "
-        "(gamekey, machine_name, human_name, key_type, raw) "
-        "VALUES ('kv789', 'cindervale_steam', 'Cinder Vale', 'steam', ?)",
-        (json.dumps({"human_name": "Cinder Vale", "key_type": "steam"}),))
+        "(entitlement_id, machine_name, bundle_name, human_name, key_type, raw) "
+        "VALUES ('ent-1', 'cindervale', 'Humble Game Bundle: Key Vault', "
+        "'Cinder Vale', 'steam', ?)",
+        (json.dumps({"title": "Cinder Vale", "type": "steam"}),))
     conn.commit()
     return conn
 

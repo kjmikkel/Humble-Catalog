@@ -49,6 +49,10 @@ def run(db_path="catalog.db", _conn=None, _input=None):
             "OR user_comment IS NOT NULL OR read_status != 'unread'")
         for table in DERIVED_TABLES:
             conn.execute(f"DELETE FROM {table}")
+        # The old order API's keys, kept by the schema 14 migration until
+        # the first library harvest: derived like the rest, and nothing can
+        # rebuild them, so they go rather than outlive the reset.
+        conn.execute("DROP TABLE IF EXISTS external_keys_legacy")
         conn.commit()
         print(f"Reset {n_items} items. Rebuild with: reparse, then harvest "
               "(a no-op if cached), then enrich.")

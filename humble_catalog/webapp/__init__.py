@@ -423,9 +423,8 @@ def _register_write_routes(app):
                 m["genre"] = db.tags_from_json(m["genre"])
                 m["edited"] = bool(m.pop("hand_edited"))
                 m["bundles"] = [b["name"] for b in conn().execute(
-                    "SELECT b.name FROM bundles b "
-                    "JOIN item_bundles ib ON ib.gamekey=b.gamekey "
-                    "WHERE ib.item_id=? ORDER BY b.name", (iid,))]
+                    "SELECT bundle_name AS name FROM item_bundles "
+                    "WHERE item_id=? ORDER BY bundle_name", (iid,))]
                 members.append(m)
             out.append(members)
         return jsonify({"groups": out})

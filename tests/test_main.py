@@ -324,15 +324,13 @@ def _seed_one_key(tmp_path, monkeypatch):
     """A catalog holding a single unactivated steam key."""
     monkeypatch.chdir(tmp_path)
     conn = db.connect("catalog.db")
-    conn.execute("INSERT INTO bundles (gamekey, name, url, purchased_at) "
-                 "VALUES ('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789', '2024-01-02T00:00:00')")
     conn.execute(
         "INSERT INTO external_keys "
-        "(gamekey, machine_name, human_name, key_type, raw) "
-        "VALUES ('kv789', 'cindervale_ex', 'Cinder Vale', 'steam', ?)",
-        (json.dumps({"human_name": "Cinder Vale", "key_type": "steam",
-                     "machine_name": "cindervale_ex"}),))
+        "(entitlement_id, machine_name, bundle_name, human_name, key_type, raw) "
+        "VALUES ('ent-1', 'cindervale_ex', 'Humble Game Bundle: Key Vault', "
+        "'Cinder Vale', 'steam', ?)",
+        (json.dumps({"title": "Cinder Vale", "type": "steam",
+                     "revealed": False}),))
     conn.commit()
     conn.close()
 

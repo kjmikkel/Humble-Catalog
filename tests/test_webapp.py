@@ -413,12 +413,12 @@ def test_search_box_has_title_typeahead():
 
 def _seed(dbp):
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles VALUES ('k1','Bundle One','http://b1','2020-01-01')")
+    conn.execute("INSERT INTO bundles VALUES ('Bundle One')")
     cur = conn.execute(
         "INSERT INTO items (machine_name, name, type, publisher) "
         "VALUES ('asr','All Systems Red','ebook','Example Press')")
     item_id = cur.lastrowid
-    conn.execute("INSERT INTO item_bundles VALUES (?, 'k1')", (item_id,))
+    conn.execute("INSERT INTO item_bundles VALUES (?, 'Bundle One')", (item_id,))
     cands = [{"source": "hardcover", "title": "All Systems Red",
               "authors": ["Martha Wells"], "genre": "SF", "series": None,
               "series_number": None, "rating": 4.3, "narrator": None,
@@ -1104,11 +1104,11 @@ def test_export_xlsx_post_rejects_a_bad_body(tmp_path):
 
 def _seed_pair(dbp, type_b="ebook"):
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles VALUES ('k1','Bundle One','http://b1',NULL)")
-    conn.execute("INSERT INTO bundles VALUES ('k2','Bundle Two','http://b2',NULL)")
+    conn.execute("INSERT INTO bundles VALUES ('Bundle One')")
+    conn.execute("INSERT INTO bundles VALUES ('Bundle Two')")
     ids = []
-    for mn, name, typ, gk in [("m1", "Book 2e", "ebook", "k1"),
-                              ("m2", "Book, 2nd Edition", type_b, "k2")]:
+    for mn, name, typ, gk in [("m1", "Book 2e", "ebook", "Bundle One"),
+                              ("m2", "Book, 2nd Edition", type_b, "Bundle Two")]:
         cur = conn.execute(
             "INSERT INTO items (machine_name, name, type) VALUES (?,?,?)",
             (mn, name, typ))
@@ -2093,15 +2093,13 @@ def test_api_keys_matches_the_report_over_the_same_db(tmp_path):
     # A reshaping of report(), never a second count -- the /api/stats rule.
     dbp = tmp_path / "t.db"
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles (gamekey, name, url, purchased_at) "
-                 "VALUES ('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789', '2024-01-02T00:00:00')")
     conn.execute(
         "INSERT INTO external_keys "
-        "(gamekey, machine_name, human_name, key_type, raw) "
-        "VALUES ('kv789', 'cindervale_ex', 'Cinder Vale', 'steam', ?)",
-        (json.dumps({"human_name": "Cinder Vale", "key_type": "steam",
-                     "machine_name": "cindervale_ex"}),))
+        "(entitlement_id, machine_name, bundle_name, human_name, key_type, raw) "
+        "VALUES ('ent-1', 'cindervale_ex', 'Humble Game Bundle: Key Vault', "
+        "'Cinder Vale', 'steam', ?)",
+        (json.dumps({"title": "Cinder Vale", "type": "steam",
+                     "revealed": False}),))
     conn.commit()
     conn.close()
     client = create_app(db_path=str(dbp)).test_client()
