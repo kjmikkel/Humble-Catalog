@@ -87,6 +87,30 @@ def test_resolve_handles_a_value_nested_deeper_than_the_recursion_limit():
     assert rsc.resolve(value, {}) is not None
 
 
+def _doubling(levels):
+    """Each row references the next twice: 2**levels nodes from a few bytes."""
+    return "".join(_row(f"{i:x}", [f"${i + 1:x}"] * 2) for i in range(levels)) \
+        + _row(f"{levels:x}", {"leaf": 1})
+
+
+def test_a_reference_bomb_is_refused_instead_of_expanded():
+    t = rsc.table(_doubling(40))
+    with pytest.raises(rsc.PayloadTooLarge):
+        rsc.resolve(t["0"], t)
+
+
+def test_the_budget_is_shared_across_every_row_of_a_payload():
+    # Row 0 alone resolves to ~393k values, under the budget; the rows
+    # together come to ~786k, over it.
+    with pytest.raises(rsc.PayloadTooLarge):
+        list(rsc.resolved_dicts(_doubling(17), budget=500_000))
+
+
+def test_a_payload_within_budget_resolves():
+    # Row 0 expands to 16 leaves, row 1 to 8, ... row 4 is the leaf.
+    assert len(list(rsc.resolved_dicts(_doubling(4)))) == 31
+
+
 def test_dicts_walks_outermost_first():
     found = list(rsc.dicts([{"a": {"b": 1}}, [{"c": 2}]]))
     assert found == [{"a": {"b": 1}}, {"b": 1}, {"c": 2}]

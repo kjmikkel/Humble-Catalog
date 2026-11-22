@@ -27,7 +27,17 @@ _REF = re.compile(r"\$([0-9a-f]+)((?::[^:]+)*)\Z")
 # References followed inside one another before giving up. Real pages
 # nest a handful deep; a hostile one could chain without end.
 _MAX_DEPTH = 64
+# Values copied by resolve() for one payload before it refuses. A
+# reference is a pointer, so a few bytes of rows that each name the next
+# twice expand to 2**n values: the page's byte cap does not bound what
+# resolving it builds, this does. A real 425 KB bundle page resolves to a
+# few tens of thousands; a 100-entry library page to fewer.
+BUDGET = 1_000_000
 _MISSING = object()
+
+
+class PayloadTooLarge(ValueError):
+    """Resolving the payload would build more than BUDGET values."""
 
 
 def push_payload(page):
@@ -138,17 +148,27 @@ def _target(value, tbl, chain):
     return value, chain
 
 
-def resolve(value, tbl):
+def resolve(value, tbl, budget=None):
     """A deep copy of `value` with every row reference replaced.
 
     "$<row>" is that row and "$<row>:a:b" a path into it; "$undefined" is
     None and "$$x" the literal "$x". An unresolvable reference is None,
     which callers read as absent. Iterative, so a tree nested deeper than
     Python's recursion limit copies rather than raises.
+
+    `budget` is a one-item list holding the values still allowed, shared
+    between calls so a whole payload is bounded rather than each row;
+    None starts a fresh BUDGET. Raises PayloadTooLarge when it runs out.
     """
+    if budget is None:
+        budget = [BUDGET]
     holder = [None]
     stack = [(value, holder, 0, ())]
     while stack:
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise PayloadTooLarge(
+                "the page's data expands past a sane size -- refusing it")
         node, parent, key, chain = stack.pop()
         node, chain = _target(node, tbl, chain)
         if isinstance(node, dict):
@@ -179,7 +199,12 @@ def dicts(values):
             stack.extend(reversed(node))
 
 
-def resolved_dicts(payload):
-    """Every dict in a payload once each row's references are resolved."""
+def resolved_dicts(payload, budget=BUDGET):
+    """Every dict in a payload once each row's references are resolved.
+
+    One budget for the whole payload: every row may reference every
+    other, so per-row budgets would multiply by the row count.
+    """
     tbl = table(payload)
-    return dicts(resolve(value, tbl) for value in tbl.values())
+    shared = [budget]
+    return dicts(resolve(value, tbl, shared) for value in tbl.values())
