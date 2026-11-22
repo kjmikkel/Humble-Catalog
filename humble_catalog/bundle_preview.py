@@ -9,14 +9,14 @@ pure -- so every counting rule is testable from a committed fixture with
 no network and no live bundle. Same split, and same reason, as
 harvest/enrich.
 """
-import json
 import re
 import sys
 from urllib.parse import urlparse
 
 from rapidfuzz import fuzz, process
 
-from humble_catalog import db, import_games, series, shapes, stats, url_import
+from humble_catalog import (db, import_games, rsc, series, shapes, stats,
+                            url_import)
 from humble_catalog.game_match import (classify_game, keyed_games,
                                        owned_games, prepare_pool)
 from humble_catalog.titles import clean_title
@@ -51,112 +51,13 @@ HOST = "humblebundle.com"
 # <head>-oriented default.
 MAX_PAGE_BYTES = 8 * 1024 * 1024
 
-# Since the 2026-11 redesign the site is a Next.js app: a page's data is
-# no longer a <script type="application/json"> block but the React Server
-# Components "flight" payload, streamed as string chunks of
-# self.__next_f.push([1, "..."]). Only type-1 chunks carry the payload.
-_PUSH = re.compile(r'self\.__next_f\.push\((\[\s*1\s*,\s*".*?"\s*\])\)</script>',
-                   re.S)
-# One flight row: a hex id, a colon, and an optional uppercase tag.
-_ROW = re.compile(rb"([0-9a-f]+):([A-Z]*)")
-_HEX = re.compile(rb"[0-9a-fA-F]+")
 # Said by every refusal below that may mean the redesign moved again.
 _SHAPE_CHANGED = "Humble may have changed the page"
 
 
-def _flight(page):
-    """The page's RSC flight payload, the push chunks joined in order."""
-    parts = []
-    for match in _PUSH.finditer(page):
-        try:
-            chunk = json.loads(match.group(1))
-        except ValueError:
-            continue
-        if len(chunk) == 2 and isinstance(chunk[1], str):
-            parts.append(chunk[1])
-    return "".join(parts)
-
-
-def _rows(flight):
-    """Every JSON row of a flight payload, parsed, in order.
-
-    Rows are `id:payload` ending in a newline -- except a `T` row, which
-    is `id:T<hex length>,<text>` with the length counted in UTF-8 BYTES
-    and no newline after it. That is why this walks bytes: splitting on
-    newlines would glue the row after a text row onto the text, and
-    counting characters would land mid-row after the first non-ASCII
-    description. Rows that are not JSON (imports, hints) are skipped.
-    """
-    data = flight.encode("utf-8")
-    pos = 0
-    while pos < len(data):
-        match = _ROW.match(data, pos)
-        if match is None:
-            newline = data.find(b"\n", pos)
-            if newline < 0:
-                return
-            pos = newline + 1
-            continue
-        pos = match.end()
-        if match.group(2) == b"T":
-            # Plain hex digits only, never int()'s full grammar: int()
-            # also takes a sign, so "T-10," from a hostile page would move
-            # pos backwards and loop forever. With digits required, pos
-            # strictly increases -- the invariant that ends this loop.
-            comma = data.find(b",", pos)
-            digits = data[pos:comma] if comma > pos else b""
-            if not _HEX.fullmatch(digits):
-                return
-            pos = comma + 1 + int(digits, 16)
-            continue
-        newline = data.find(b"\n", pos)
-        end = len(data) if newline < 0 else newline
-        try:
-            yield json.loads(data[pos:end])
-        except (ValueError, RecursionError):
-            # RecursionError: json's decoder recurses per nesting level,
-            # so a row nested thousands deep raises rather than parses.
-            pass
-        pos = end + 1
-
-
 def _dicts(page):
-    """Every dict anywhere in a page's flight payload, outermost first.
-
-    Iterative, not recursive: a React tree nests deeper than it is wide,
-    and recursion depth is the one limit here that size does not set.
-    """
-    stack = list(reversed(list(_rows(_flight(page)))))
-    while stack:
-        node = stack.pop()
-        if isinstance(node, dict):
-            yield node
-            stack.extend(reversed(list(node.values())))
-        elif isinstance(node, list):
-            stack.extend(reversed(node))
-
-
-def _deref(value, root):
-    """A `$<row>:...:bundlePage:<path>` reference, resolved within `root`.
-
-    RSC writes an object it has already sent as a reference to the first
-    copy: a cumulative tier lists the cheaper tiers' items this way. Only
-    references into the bundle object itself are followed; anything else
-    -- or a path that does not resolve -- comes back unresolved, and the
-    caller drops it rather than counting a string as an item.
-    """
-    if not (isinstance(value, str) and value.startswith("$")
-            and ":bundlePage:" in value):
-        return value
-    node = root
-    for step in value.split(":bundlePage:", 1)[1].split(":"):
-        if isinstance(node, list) and step.isdigit() and int(step) < len(node):
-            node = node[int(step)]
-        elif isinstance(node, dict) and step in node:
-            node = node[step]
-        else:
-            return None
-    return node
+    """Every dict in a page's flight payload, references resolved."""
+    return rsc.resolved_dicts(rsc.push_payload(page))
 
 
 def machine_name(key):
@@ -209,7 +110,10 @@ def _as_bundle_data(page):
             "currency": price.get("currencyCode")}}
         names = []
         for raw in shapes.as_list(tier.get("bundleItems")):
-            item = shapes.as_mapping(_deref(raw, page))
+            # Already resolved: a cumulative tier's references to the
+            # cheaper tiers' items arrive as the items, an unresolvable
+            # one as None, which as_mapping turns into nothing to count.
+            item = shapes.as_mapping(raw)
             key = shapes.as_text(item.get("key"))
             if not key:
                 continue
