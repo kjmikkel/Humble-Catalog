@@ -1,0 +1,185 @@
+"""Turn Humble's library entitlements into what the catalog stores.
+
+Pure: no database, no network. The entitlements are what the Library
+page's Server Action returns (see humble_api.fetch_library), with their
+RSC references already resolved. Each one is a thing the owner is
+entitled to -- a DRM-free download, a store key -- tagged with the
+`contentId` the old order API called `machine_name` and the bundle name
+in `subTitle`. Nothing links one to an order, so nothing here carries a
+purchase date or an order link.
+
+Third-party content, read through `shapes`. A required field that is
+missing stops the harvest with a message naming its POSITION and field,
+never its value: a key entitlement's value can be the key itself.
+"""
+import copy
+import json
+from collections import Counter
+from dataclasses import dataclass
+
+from humble_catalog import shapes
+from humble_catalog.classify import _COMIC_BUNDLE_HINTS, classify
+
+DOWNLOAD = "download_drm_free"
+# Words in a bundle name or title that say "this download is reading or
+# listening matter". Every DRM-free download shares one `type`, a game's
+# build included, so the type alone says nothing (owner's decision: what
+# the data cannot identify is left out). "book bundle" covers "Humble
+# Book Bundle: ..."; the rest are the hints classify() already trusts.
+_BOOK_HINTS = ("audiobook", "book bundle") + _COMIC_BUNDLE_HINTS
+
+
+class MalformedLibrary(ValueError):
+    """The library data is not the shape the harvest reads."""
+
+
+@dataclass(frozen=True)
+class LibraryItem:
+    machine_name: str          # contentId
+    name: str                  # title
+    type: str                  # classify(...) -- used only for NEW items
+    bundles: tuple             # distinct subTitle values, sorted
+
+
+@dataclass(frozen=True)
+class LibraryKey:
+    entitlement_id: str        # the key entitlement's id
+    machine_name: str          # the owning entitlement's contentId
+    human_name: object         # key entitlement title, or None
+    key_type: str              # key entitlement type, e.g. "steam"
+    bundle_name: object        # owning entitlement's subTitle, or None
+    game_key: object           # key entitlement gameKey, or None
+    raw: str                   # JSON of strip_key_text(key entitlement)
+
+
+@dataclass(frozen=True)
+class Library:
+    items: tuple
+    keys: tuple
+    left_out: dict             # entitlement type -> count left out
+
+
+def _required(mapping, field, where):
+    value = shapes.as_text(mapping.get(field))
+    if value is None:
+        raise MalformedLibrary(f"{where}: '{field}' is missing or not text")
+    return value
+
+
+def strip_key_text(key):
+    """A copy of a key entitlement without its key, plus `revealed`.
+
+    The key text is read here only to decide `revealed` and is then
+    dropped -- from `redemptionData`, where Humble puts it, and from
+    anywhere else a later shape might, so a moved field cannot carry it
+    into the catalog unnoticed.
+    """
+    stripped = copy.deepcopy(shapes.as_mapping(key))
+    redemption = shapes.as_mapping(stripped.get("redemptionData"))
+    revealed = bool(shapes.as_text(redemption.get("keyFormatted"))
+                    or shapes.as_text(stripped.get("redeemedAt")))
+    stack = [stripped]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            node.pop("keyFormatted", None)
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    stripped["revealed"] = revealed
+    return stripped
+
+
+def check_complete(entitlements, total_docs):
+    """Refuse a set smaller (or larger) than the total Humble reported.
+
+    Counted on distinct ids, so a page fetched twice cannot make up for
+    one never fetched.
+    """
+    if not isinstance(total_docs, int) or isinstance(total_docs, bool):
+        raise MalformedLibrary(
+            "Humble reported no usable library total; Humble may have "
+            "changed the page")
+    arrived = len({shapes.as_text(shapes.as_mapping(e).get("id"))
+                   for e in shapes.as_list(entitlements)} - {None})
+    if arrived != total_docs:
+        raise MalformedLibrary(
+            f"Humble reported {total_docs} library entries but {arrived} arrived")
+
+
+def _kind_from_fields(entitlement):
+    """The kind a library field states outright, or None.
+
+    The spec's second rule for keeping a download. Probed by shape and
+    counts only; see the 2026-11-22 trail learning for what was found.
+    """
+    return None
+
+
+def _book_evidence(entitlements, known):
+    """True when a download's group carries positive evidence of a book."""
+    first = entitlements[0]
+    if first["contentId"] in known:
+        return True
+    for entry in entitlements:
+        if _kind_from_fields(entry["raw"]):
+            return True
+        words = f"{entry['subTitle'] or ''} {entry['title']}".lower()
+        if any(hint in words for hint in _BOOK_HINTS):
+            return True
+    return False
+
+
+def _new_type(sub_title, title):
+    words = f"{sub_title or ''} {title}".lower()
+    platforms = {"audio"} if "audiobook" in words else {"ebook"}
+    return classify(sub_title or "", platforms, set(), title)
+
+
+def parse_library(entitlements, known):
+    """The items, keys and left-out counts in a list of entitlements.
+
+    `known` is every machine_name the catalog already accounts for
+    (items and merges): the old order data classified those, which is
+    the first and strongest evidence a download is a book.
+    """
+    downloads = {}            # contentId -> [entry, ...], in input order
+    keys = []
+    left_out = Counter()
+    for index, raw in enumerate(shapes.as_list(entitlements)):
+        raw = shapes.as_mapping(raw)
+        where = f"library entry {index}"
+        entry = {field: _required(raw, field, where)
+                 for field in ("id", "contentId", "title", "type")}
+        entry["subTitle"] = shapes.as_text(raw.get("subTitle"))
+        entry["raw"] = raw
+        key_list = shapes.as_list(
+            shapes.as_mapping(raw.get("entitlements")).get("keys"))
+        for k, key in enumerate(key_list):
+            key = shapes.as_mapping(key)
+            key_where = f"{where}, key {k}"
+            keys.append(LibraryKey(
+                entitlement_id=_required(key, "id", key_where),
+                machine_name=entry["contentId"],
+                human_name=shapes.as_text(key.get("title")),
+                key_type=_required(key, "type", key_where),
+                bundle_name=entry["subTitle"],
+                game_key=shapes.as_text(key.get("gameKey")),
+                raw=json.dumps(strip_key_text(key), sort_keys=True)))
+        if entry["type"] == DOWNLOAD:
+            downloads.setdefault(entry["contentId"], []).append(entry)
+        elif not key_list:
+            left_out[entry["type"]] += 1
+    items = []
+    for content_id, group in downloads.items():
+        if not _book_evidence(group, known):
+            left_out[DOWNLOAD] += len(group)
+            continue
+        first = group[0]
+        items.append(LibraryItem(
+            machine_name=content_id,
+            name=first["title"],
+            type=_new_type(first["subTitle"], first["title"]),
+            bundles=tuple(sorted({e["subTitle"] for e in group} - {None}))))
+    return Library(items=tuple(items), keys=tuple(keys),
+                   left_out=dict(left_out))
