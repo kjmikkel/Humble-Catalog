@@ -5,7 +5,6 @@ from pathlib import Path
 from humble_catalog import covers, db, humble_api, outbound
 from humble_catalog.progress import Progress
 from humble_catalog.shapes import as_mapping
-from humble_catalog.store import store_order
 
 # Generous for cover art - the icons Humble serves run well under a
 # megabyte - and small enough that a hostile endpoint cannot spend the
@@ -38,6 +37,7 @@ def run(db_path="catalog.db", covers_dir="covers", client=None, refetch=False,
             conn.execute("INSERT OR REPLACE INTO raw_orders (gamekey, fetched_at, json) "
                          "VALUES (?,?,?)",
                          (key, datetime.now(timezone.utc).isoformat(), json.dumps(raw)))
+            from humble_catalog.store import store_order  # Task 8 rewrites
             store_order(conn, raw)
             prog.step(as_mapping(raw.get("product")).get("human_name") or key)
         prog.detach()  # the cover phase paints its own block below this one
@@ -72,6 +72,7 @@ def _reparse_cached(conn):
         raw = json.loads(row["json"])
         prog.step(as_mapping(raw.get("product")).get("human_name")
                   or row["gamekey"])
+        from humble_catalog.store import store_order  # Task 8 rewrites
         store_order(conn, raw)
     prog.finish(f"Re-parsed {len(rows)} cached bundles.")
 

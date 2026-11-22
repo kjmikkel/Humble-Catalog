@@ -1,5 +1,15 @@
-from humble_catalog import db, reset
-from humble_catalog.store import store_order
+from humble_catalog import db, library, reset, store
+
+# The library entry a rebuild after reset re-reads from raw_library.
+_REBUILD = [{"id": "ent-1", "contentId": "cooltower_android",
+             "title": "Cool Tower Defense", "subTitle": "B",
+             "type": "download_drm_free",
+             "entitlements": {"keys": [], "downloads": []}}]
+
+
+def _rebuild(conn):
+    parsed = library.parse_library(_REBUILD, frozenset({"cooltower_android"}))
+    store.store_library(conn, parsed, _REBUILD, "2026-11-22T00:00:00")
 
 
 def _seed(conn):
@@ -52,22 +62,9 @@ def test_reset_roundtrip_restores_user_data(tmp_path):
     conn = db.connect(tmp_path / "t.db")
     _seed(conn)
     reset.run(_conn=conn, _input=lambda prompt: "RESET")
-    raw = {"gamekey": "k", "product": {"human_name": "B"},
-           "subproducts": [{"machine_name": "cooltower_android",
-                            "human_name": "Cool Tower Defense",
-                            "downloads": [{"platform": "android",
-                                           "download_struct": [{"name": "APK"}]}]}]}
-    store_order(conn, raw)
+    _rebuild(conn)
     item = conn.execute("SELECT my_rating, user_comment FROM items").fetchone()
     assert item["my_rating"] == 5 and item["user_comment"] == "Gift."
-
-
-_REBUILD_ORDER = {
-    "gamekey": "k", "product": {"human_name": "B"},
-    "subproducts": [{"machine_name": "cooltower_android",
-                     "human_name": "Cool Tower Defense",
-                     "downloads": [{"platform": "android",
-                                    "download_struct": [{"name": "APK"}]}]}]}
 
 
 def test_read_status_survives_reset_and_rebuild(tmp_path):
@@ -77,7 +74,7 @@ def test_read_status_survives_reset_and_rebuild(tmp_path):
     conn.commit()
     reset.run(_conn=conn, _input=lambda prompt: "RESET")
     assert conn.execute("SELECT COUNT(*) c FROM items").fetchone()["c"] == 0
-    store_order(conn, _REBUILD_ORDER)
+    _rebuild(conn)
     restored = conn.execute("SELECT read_status FROM items "
                             "WHERE machine_name='cooltower_android'").fetchone()
     assert restored["read_status"] == "reading"
@@ -87,7 +84,7 @@ def test_default_unread_round_trips_through_reset(tmp_path):
     conn = db.connect(tmp_path / "t.db")
     _seed(conn)   # read_status left at its 'unread' default
     reset.run(_conn=conn, _input=lambda prompt: "RESET")
-    store_order(conn, _REBUILD_ORDER)
+    _rebuild(conn)
     statuses = {r["read_status"] for r in conn.execute("SELECT read_status FROM items")}
     assert statuses == {"unread"}
 

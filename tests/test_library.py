@@ -165,3 +165,18 @@ def test_check_complete_names_both_counts():
 def test_check_complete_refuses_a_non_integer_total(total):
     with pytest.raises(MalformedLibrary):
         library.check_complete([{"id": "a"}, {"id": "b"}], total)
+
+
+def test_strip_entitlement_strips_every_key_and_keeps_the_rest():
+    entry = _keyed(keys=[_key(revealed=True), _key(key_id="key-2")])
+    stripped = library.strip_entitlement(entry)
+    assert KEY_TEXT not in json.dumps(stripped)
+    assert [k["revealed"] for k in stripped["entitlements"]["keys"]] == [True, False]
+    assert stripped["contentId"] == "widgetquest"
+    assert entry["entitlements"]["keys"][0]["redemptionData"]["keyFormatted"] == KEY_TEXT
+
+
+def test_strip_entitlement_drops_key_text_wherever_it_moved():
+    entry = _keyed(keys=[])
+    entry["somewhereElse"] = {"keyFormatted": KEY_TEXT}
+    assert KEY_TEXT not in json.dumps(library.strip_entitlement(entry))

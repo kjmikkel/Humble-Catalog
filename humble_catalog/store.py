@@ -1,67 +1,151 @@
-from humble_catalog.parse_order import parse_order
+"""Write a parsed Humble library into the catalog.
 
-def store_order(conn, raw):
-    bundle, items, externals = parse_order(raw)
-    conn.execute(
-        "INSERT OR REPLACE INTO bundles (gamekey, name, url, purchased_at) VALUES (?,?,?,?)",
-        (bundle["gamekey"], bundle["name"], bundle["url"], bundle["purchased_at"]))
-    for it in items:
-        # A merged-away machine_name must not resurrect: link this
-        # bundle to the surviving item and move on (the survivor already
-        # carries the merged downloads).
-        tomb = conn.execute(
-            "SELECT kept_item_id FROM merges WHERE dropped_machine_name=?",
-            (it["machine_name"],)).fetchone()
-        if tomb is not None:
+Owner data rules, unchanged from the order-API harvest: a new
+machine_name inserts an item and restores what user_item_data preserved
+across a reset; an existing item's name, owner fields and enrichment are
+never written; a merged-away machine_name links its bundle to the item it
+was merged into rather than coming back; items missing from the library
+are not deleted.
+
+One rule is narrower than the old one, on purpose. The order harvest
+re-ran classify() on every item each time, because each order said which
+platforms and formats an item came in. The library says neither, so
+classify() here sees only names -- and on names alone it can promote
+nothing and demote an audiobook or comic to an ebook. An existing item's
+type is therefore never recomputed.
+"""
+import json
+from dataclasses import dataclass
+
+from humble_catalog import db, library, shapes
+
+
+@dataclass(frozen=True)
+class StoreResult:
+    new_items: int
+    keys: int
+    unmapped_hides: int
+
+
+def _store_item(conn, item):
+    """Write one LibraryItem; returns 1 if it inserted a new item."""
+    tomb = conn.execute("SELECT kept_item_id FROM merges WHERE dropped_machine_name=?",
+                        (item.machine_name,)).fetchone()
+    row = conn.execute("SELECT id FROM items WHERE machine_name=?",
+                       (item.machine_name,)).fetchone()
+    new = 0
+    if tomb is not None:
+        item_id = tomb["kept_item_id"]
+    elif row is not None:
+        item_id = row["id"]
+    else:
+        new = 1
+        item_id = conn.execute(
+            "INSERT INTO items (machine_name, name, type) VALUES (?,?,?)",
+            (item.machine_name, item.name, item.type)).lastrowid
+        conn.execute("INSERT INTO enrichment (item_id) VALUES (?)", (item_id,))
+        # Only on re-creation (a rebuild after reset): a live item takes the
+        # branch above, so a stale snapshot never overwrites a live edit.
+        saved = conn.execute(
+            "SELECT my_rating, user_tags, user_comment, read_status "
+            "FROM user_item_data WHERE machine_name=?", (item.machine_name,)).fetchone()
+        if saved is not None:
+            # COALESCE: a pre-read_status snapshot holds NULL, the column not.
             conn.execute(
-                "INSERT OR IGNORE INTO item_bundles (item_id, gamekey) VALUES (?,?)",
-                (tomb["kept_item_id"], bundle["gamekey"]))
-            continue
-        row = conn.execute("SELECT id FROM items WHERE machine_name=?",
-                           (it["machine_name"],)).fetchone()
-        if row is None:
-            cur = conn.execute(
-                "INSERT INTO items (machine_name, name, type, publisher, cover_url) "
-                "VALUES (?,?,?,?,?)",
-                (it["machine_name"], it["name"], it["type"], it["publisher"],
-                 it["cover_url"]))
-            item_id = cur.lastrowid
-            conn.execute("INSERT INTO enrichment (item_id) VALUES (?)", (item_id,))
-            # Restore owner-authored fields preserved across a reset. Only
-            # fires when re-creating an item (post-reset rebuild); a normal
-            # re-store finds the item already present and takes the else
-            # branch, so live edits are never overwritten by a stale snapshot.
-            saved = conn.execute(
-                "SELECT my_rating, user_tags, user_comment, read_status "
-                "FROM user_item_data WHERE machine_name=?",
-                (it["machine_name"],)).fetchone()
-            if saved is not None:
-                # COALESCE guards a pre-read_status snapshot (NULL) against
-                # the NOT NULL column: an absent status restores as 'unread'.
-                conn.execute(
-                    "UPDATE items SET my_rating=?, user_tags=?, user_comment=?, "
-                    "read_status=COALESCE(?, 'unread') WHERE id=?",
-                    (saved["my_rating"], saved["user_tags"],
-                     saved["user_comment"], saved["read_status"], item_id))
+                "UPDATE items SET my_rating=?, user_tags=?, user_comment=?, "
+                "read_status=COALESCE(?, 'unread') WHERE id=?",
+                (saved["my_rating"], saved["user_tags"], saved["user_comment"],
+                 saved["read_status"], item_id))
+    if tomb is None and not conn.execute(
+            "SELECT 1 FROM downloads WHERE item_id=? AND kind='humble'",
+            (item_id,)).fetchone():
+        # Formats empty: the library does not say which a book comes in.
+        conn.execute("INSERT INTO downloads (item_id, kind, url, formats) "
+                     "VALUES (?, 'humble', ?, '')", (item_id, db.LIBRARY_URL))
+    for name in item.bundles:
+        conn.execute("INSERT OR IGNORE INTO bundles (name) VALUES (?)", (name,))
+        conn.execute("INSERT OR IGNORE INTO item_bundles (item_id, bundle_name) "
+                     "VALUES (?,?)", (item_id, name))
+    return new
+
+
+def _hide_target(keys, gamekey, machine_name):
+    """The entitlement id an old (gamekey, machine_name) hide names, or None.
+
+    The old key's order gamekey reappears as the key entitlement's
+    gameKey, so that pair names one key exactly. Failing that, a
+    machine_name only one key carries still names it; a game keyed in two
+    bundles does not, and guessing would hide the wrong one.
+    """
+    exact = [k.entitlement_id for k in keys
+             if k.game_key == gamekey and k.machine_name == machine_name]
+    if len(exact) == 1:
+        return exact[0]
+    by_name = [k.entitlement_id for k in keys if k.machine_name == machine_name]
+    return by_name[0] if len(by_name) == 1 else None
+
+
+def _swap_hides(conn, keys=()):
+    """Move order-API hides onto entitlement ids; returns how many could not.
+
+    Runs once, on the first harvest after schema 14: while hidden_keys
+    still has a gamekey column. A hide that names no key is kept in
+    hidden_keys_unmapped rather than dropped -- it records something no
+    harvest can recover -- and keys.stale_hides reports it.
+    """
+    if "gamekey" not in {r[1] for r in conn.execute("PRAGMA table_info(hidden_keys)")}:
+        return 0
+    conn.execute("CREATE TABLE IF NOT EXISTS hidden_keys_unmapped ("
+                 "gamekey TEXT NOT NULL, machine_name TEXT NOT NULL, "
+                 "hidden_at TEXT NOT NULL, PRIMARY KEY (gamekey, machine_name))")
+    conn.execute("CREATE TABLE hidden_keys_v14 ("
+                 "entitlement_id TEXT PRIMARY KEY, hidden_at TEXT NOT NULL)")
+    unmapped = 0
+    for row in conn.execute("SELECT gamekey, machine_name, hidden_at FROM hidden_keys "
+                            "ORDER BY hidden_at").fetchall():
+        target = _hide_target(keys, row[0], row[1])
+        if target is None:
+            unmapped += 1
+            conn.execute("INSERT OR IGNORE INTO hidden_keys_unmapped VALUES (?,?,?)",
+                         tuple(row))
         else:
-            item_id = row["id"]
-            # 'ebook' is the no-evidence default, so it never demotes a comic;
-            # any bundle providing comic evidence wins regardless of order.
-            conn.execute(
-                "UPDATE items SET type=? WHERE id=? AND type_overridden=0 "
-                "AND NOT (type='comic' AND ?='ebook')",
-                (it["type"], item_id, it["type"]))
-        conn.execute("INSERT OR IGNORE INTO item_bundles (item_id, gamekey) VALUES (?,?)",
-                     (item_id, bundle["gamekey"]))
-        conn.execute("DELETE FROM downloads WHERE item_id=? AND kind='humble' AND url=?",
-                     (item_id, bundle["url"]))
-        conn.execute("INSERT INTO downloads (item_id, kind, url, formats) VALUES (?,?,?,?)",
-                     (item_id, "humble", bundle["url"], ",".join(it["formats"])))
-    for ext in externals:
-        conn.execute(
-            "INSERT OR REPLACE INTO external_keys "
-            "(gamekey, machine_name, human_name, key_type, raw) "
-            "VALUES (?,?,?,?,?)",
-            (bundle["gamekey"], ext["machine_name"], ext["human_name"],
-             ext["key_type"], ext["raw"]))
+            conn.execute("INSERT OR IGNORE INTO hidden_keys_v14 VALUES (?,?)",
+                         (target, row[2]))
+    conn.execute("DROP TABLE hidden_keys")
+    conn.execute("ALTER TABLE hidden_keys_v14 RENAME TO hidden_keys")
+    return unmapped
+
+
+def store_library(conn, parsed, entitlements, fetched_at):
+    """Write a parsed library and its raw entitlements, in one transaction.
+
+    `parsed` is library.parse_library(entitlements, ...). Keys are
+    replaced wholesale: the library lists every key the owner holds, so
+    one missing from it is gone. On the first harvest after schema 14 the
+    order-API keys and hides are retired here (see _swap_hides).
+    """
     conn.commit()
+    try:
+        conn.execute("BEGIN")
+        for entry in shapes.as_list(entitlements):
+            entry = library.strip_entitlement(entry)
+            conn.execute(
+                "INSERT OR REPLACE INTO raw_library (entitlement_id, fetched_at, json) "
+                "VALUES (?,?,?)",
+                (shapes.as_text(entry.get("id")), fetched_at,
+                 json.dumps(entry, sort_keys=True)))
+        new_items = sum(_store_item(conn, item) for item in parsed.items)
+        conn.execute("DELETE FROM external_keys")
+        conn.executemany(
+            "INSERT OR REPLACE INTO external_keys (entitlement_id, machine_name, "
+            "bundle_name, human_name, key_type, game_key, raw) VALUES (?,?,?,?,?,?,?)",
+            [(k.entitlement_id, k.machine_name, k.bundle_name, k.human_name,
+              k.key_type, k.game_key, k.raw) for k in parsed.keys])
+        unmapped = _swap_hides(conn, parsed.keys)
+        conn.execute("DROP TABLE IF EXISTS external_keys_legacy")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return StoreResult(new_items=new_items, keys=len(parsed.keys),
+                       unmapped_hides=unmapped)

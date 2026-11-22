@@ -66,6 +66,18 @@ def _required(mapping, field, where):
     return value
 
 
+def _drop_key_text(value):
+    """Remove every `keyFormatted` field under `value`, in place."""
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            node.pop("keyFormatted", None)
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+
+
 def strip_key_text(key):
     """A copy of a key entitlement without its key, plus `revealed`.
 
@@ -78,15 +90,22 @@ def strip_key_text(key):
     redemption = shapes.as_mapping(stripped.get("redemptionData"))
     revealed = bool(shapes.as_text(redemption.get("keyFormatted"))
                     or shapes.as_text(stripped.get("redeemedAt")))
-    stack = [stripped]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, dict):
-            node.pop("keyFormatted", None)
-            stack.extend(node.values())
-        elif isinstance(node, list):
-            stack.extend(node)
+    _drop_key_text(stripped)
     stripped["revealed"] = revealed
+    return stripped
+
+
+def strip_entitlement(entitlement):
+    """A copy of a library entitlement safe to cache: every key stripped.
+
+    Each of its keys goes through strip_key_text, which also records
+    `revealed`; then any `keyFormatted` left anywhere else is dropped too.
+    """
+    stripped = copy.deepcopy(shapes.as_mapping(entitlement))
+    holder = shapes.as_mapping(stripped.get("entitlements"))
+    if isinstance(holder.get("keys"), list):
+        holder["keys"] = [strip_key_text(key) for key in holder["keys"]]
+    _drop_key_text(stripped)
     return stripped
 
 
