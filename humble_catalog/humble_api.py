@@ -1,3 +1,4 @@
+import socket
 import subprocess
 import time
 from dataclasses import dataclass
@@ -15,6 +16,13 @@ from humble_catalog.shapes import as_list, as_mapping, as_text
 BASE = "https://www.humblebundle.com"
 LIBRARY = f"{BASE}/home/library"
 _AUTH_HOST = "auth.humblebundle.com"
+# Humble's sign-in (auth.humblebundle.com) sets its session cookie with no
+# expiry, and Chromium drops such cookies when the browser closes, so a
+# sign-in was gone before any harvest could use it (measured 2026-11-24).
+# The login window re-saves those cookies with this lifetime once Humble
+# reports the sign-in; the server's own session limit still applies.
+_KEEP_FOR = 30 * 24 * 3600
+_LOGIN_WAIT = 15 * 60          # seconds the login window waits for a sign-in
 UA = {"User-Agent": "HumbleCatalog/1.0"}
 
 class NotLoggedIn(Exception):
@@ -110,9 +118,13 @@ def _signed_out(url):
 
 
 def _library_request(request):
+    # The Library page makes other Server Action calls first, small
+    # plain-text ones (measured 2026-11-24); the list call is the one whose
+    # body is a form.
     return (request.method == "POST"
             and urlsplit(request.url).path == "/home/library"
-            and "next-action" in request.headers)
+            and "next-action" in request.headers
+            and request.headers.get("content-type", "").startswith("multipart/form-data"))
 
 
 def _form_fields(request):
@@ -212,7 +224,10 @@ def fetch_library(profile_dir=".playwright-profile", delay=4.0, page_size=100,
         return _fetch_pages(_page, delay, page_size)
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(profile_dir, headless=True)
+        # Visible, not headless: Humble answers every Library Server Action
+        # from headless Chromium with 403, the page's own calls included
+        # (measured 2026-11-24). The window closes when the fetch is done.
+        ctx = p.chromium.launch_persistent_context(profile_dir, headless=False)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             return _fetch_pages(page, delay, page_size)
@@ -233,22 +248,79 @@ def get_cookies(profile_dir=".playwright-profile"):
             ctx.close()
 
 def manual_login(profile_dir=".playwright-profile"):
-    """Open a plain, NON-automated browser for the user to log in.
+    """Open a plain browser window for the user to sign in, and keep it.
 
     Google refuses sign-in inside automation-controlled browsers ("This
-    browser or app may not be secure"), so the login window must be a normal
-    subprocess launch of the same Chromium binary on the same profile - no
-    DevTools connection, nothing for Google to detect. The session it saves
-    is then reused by the automated headless runs."""
+    browser or app may not be secure"), so the window is a normal launch
+    of the same Chromium on the same profile, with nothing automated in
+    it. It only listens on a local debugging port: once Humble's session
+    check reports the sign-in, _keep_sign_in connects, re-saves Humble's
+    browser-session cookies with an expiry, and closes the window."""
     exe = _chromium_path()
-    print("A normal (non-automated) browser window is opening.")
-    print("  1. Log in to HumbleBundle there - Google + TFA works normally.")
-    print("  2. When you can see your Humble library, CLOSE the browser window.")
+    port = _free_port()
+    print("A normal browser window is opening.")
+    print("  1. Sign in to HumbleBundle there - Google + TFA works normally.")
+    print("  2. Wait: the window closes by itself once your sign-in is saved.")
     proc = subprocess.Popen(
         [exe, f"--user-data-dir={Path(profile_dir).resolve()}",
-         "--no-first-run", "--no-default-browser-check",
-         LIBRARY])
+         f"--remote-debugging-port={port}",
+         "--no-first-run", "--no-default-browser-check", LIBRARY])
+    _keep_sign_in(port, proc)
     proc.wait()
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _cookies_to_keep(cookies, now):
+    """Humble's browser-session cookies, re-dated to last _KEEP_FOR."""
+    return [{**c, "expires": int(now) + _KEEP_FOR} for c in cookies
+            if "humblebundle.com" in c.get("domain", "")
+            and c.get("expires", -1) < 0]
+
+
+def _wait_and_keep(ctx, proc, sleep=time.sleep, now=time.time, interval=3,
+                   limit=_LOGIN_WAIT):
+    """Poll the session check until signed in; then keep the sign-in.
+
+    False when the user closes the window first, or after `limit` seconds.
+    """
+    for _ in range(int(limit / interval) + 1):
+        if proc.poll() is not None:
+            return False
+        try:
+            answer = ctx.request.get(f"{BASE}/api/auth/session-status")
+            status = as_text(as_mapping(answer.json()).get("status")) if answer.ok else None
+        except Exception:      # the window is mid-navigation or closing
+            status = None
+        if status is not None and status != "anonymous":
+            ctx.add_cookies(_cookies_to_keep(ctx.cookies(), now()))
+            return True
+        sleep(interval)
+    return False
+
+
+def _keep_sign_in(port, proc):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser = None
+        for _ in range(30):
+            if proc.poll() is not None:
+                return
+            try:
+                browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+                break
+            except Exception:
+                time.sleep(1)
+        if browser is None:
+            return
+        if _wait_and_keep(browser.contexts[0], proc):
+            # browser.close() on a connected browser only disconnects; this
+            # shuts Chromium down normally, so the cookies reach the disk.
+            browser.new_browser_cdp_session().send("Browser.close")
 
 
 def _chromium_path():

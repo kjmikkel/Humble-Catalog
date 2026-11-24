@@ -136,9 +136,9 @@ def test_strip_key_text_leaves_the_input_untouched():
 
 def test_a_missing_required_field_names_the_position_not_the_value():
     entry = _keyed(keys=[_key(revealed=True)])
-    del entry["contentId"]
+    del entry["id"]
     with pytest.raises(MalformedLibrary,
-                       match="library entry 0: 'contentId'") as exc:
+                       match="library entry 0: 'id'") as exc:
         _parse([entry])
     assert KEY_TEXT not in str(exc.value)
     assert "Widget Quest" not in str(exc.value)
@@ -188,3 +188,31 @@ def test_stripping_a_stripped_key_keeps_revealed():
     once = library.strip_key_text(_key(revealed=True))
     assert library.strip_key_text(once)["revealed"] is True
     assert library.strip_key_text(library.strip_key_text(_key()))["revealed"] is False
+
+
+def test_an_entry_with_no_type_is_left_out_and_counted():
+    # Measured 2026-11-24: the real library holds an "entitlement-group"
+    # entry with an empty type, no contentId and nothing in it.
+    group = {"id": "ent-group", "title": "Bundle One", "itemType": "entitlement-group",
+             "type": "", "entitlements": {"keys": [], "downloads": []}}
+    parsed = _parse([group, _keyed()])
+    assert parsed.left_out == {"(no type)": 1}
+    assert len(parsed.keys) == 1
+
+
+def test_a_key_whose_entry_has_no_content_id_is_named_by_its_own_id():
+    # Measured 2026-11-24: a "widget" entry carries a key but no contentId.
+    entry = _keyed(keys=[_key(key_id="key-widget")])
+    entry["type"] = "widget"
+    entry["contentId"] = None
+    del entry["entitlements"]["keys"][0]["type"]       # measured: absent too
+    key, = _parse([entry]).keys
+    assert (key.entitlement_id, key.machine_name, key.key_type) == (
+        "key-widget", "key-widget", "widget")
+
+
+def test_a_download_with_no_content_id_still_stops_the_parse():
+    entry = _download("plainbook_examplepress", "A Plain Title")
+    entry["contentId"] = None
+    with pytest.raises(MalformedLibrary, match="library entry 0: 'contentId'"):
+        _parse([entry])

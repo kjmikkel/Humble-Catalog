@@ -21,6 +21,7 @@ from humble_catalog import shapes
 from humble_catalog.classify import _COMIC_BUNDLE_HINTS, classify
 
 DOWNLOAD = "download_drm_free"
+NO_TYPE = "(no type)"          # how an entry without a type is counted
 # Words in a bundle name or title that say "this download is reading or
 # listening matter". Every DRM-free download shares one `type`, a game's
 # build included, so the type alone says nothing (owner's decision: what
@@ -132,8 +133,11 @@ def check_complete(entitlements, total_docs):
 def _kind_from_fields(entitlement):
     """The kind a library field states outright, or None.
 
-    The spec's second rule for keeping a download. Probed by shape and
-    counts only; see the 2026-11-22 trail learning for what was found.
+    The spec's second rule for keeping a download. Probed 2026-11-24 by
+    shape and counts only: no field separates books from game downloads
+    (itemType, deliveryMethods and the download entitlement's own fields
+    are the same for both), so this finds nothing. See the 2026-11-24
+    trail learning.
     """
     return None
 
@@ -171,8 +175,13 @@ def parse_library(entitlements, known):
     for index, raw in enumerate(shapes.as_list(entitlements)):
         raw = shapes.as_mapping(raw)
         where = f"library entry {index}"
-        entry = {field: _required(raw, field, where)
-                 for field in ("id", "contentId", "title", "type")}
+        entry = {field: _required(raw, field, where) for field in ("id", "title")}
+        # Not required everywhere (measured 2026-11-24): an empty
+        # "entitlement-group" entry has no type, and a "widget" entry holds
+        # a key but no contentId. A download needs its contentId, which
+        # becomes the item's machine_name, so it is checked there.
+        entry["type"] = shapes.as_text(raw.get("type"))
+        entry["contentId"] = shapes.as_text(raw.get("contentId"))
         entry["subTitle"] = shapes.as_text(raw.get("subTitle"))
         entry["raw"] = raw
         key_list = shapes.as_list(
@@ -180,18 +189,23 @@ def parse_library(entitlements, known):
         for k, key in enumerate(key_list):
             key = shapes.as_mapping(key)
             key_where = f"{where}, key {k}"
+            key_id = _required(key, "id", key_where)
             keys.append(LibraryKey(
-                entitlement_id=_required(key, "id", key_where),
-                machine_name=entry["contentId"],
+                entitlement_id=key_id,
+                machine_name=entry["contentId"] or key_id,
                 human_name=shapes.as_text(key.get("title")),
-                key_type=_required(key, "type", key_where),
+                # The widget entry's key has no type either; the entry's
+                # own type still says where the key is redeemed.
+                key_type=(shapes.as_text(key.get("type")) or entry["type"]
+                          or NO_TYPE),
                 bundle_name=entry["subTitle"],
                 game_key=shapes.as_text(key.get("gameKey")),
                 raw=json.dumps(strip_key_text(key), sort_keys=True)))
         if entry["type"] == DOWNLOAD:
+            _required(raw, "contentId", where)
             downloads.setdefault(entry["contentId"], []).append(entry)
         elif not key_list:
-            left_out[entry["type"]] += 1
+            left_out[entry["type"] or NO_TYPE] += 1
     items = []
     for content_id, group in downloads.items():
         if not _book_evidence(group, known):

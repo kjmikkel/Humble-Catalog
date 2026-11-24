@@ -92,8 +92,11 @@ class FakePage:
         self.final_url = final_url
         self.later_url = later_url      # where the app's own redirect lands
         self.answers = list(answers)
-        self.requests = [FakeRequest(method="GET", action=False), FakeRequest()] \
-            if requests is None else requests
+        # Measured 2026-11-24: the page makes two small plain-text Server
+        # Action calls before the library's form request.
+        self.requests = [FakeRequest(method="GET", action=False),
+                         FakeRequest(ctype="text/plain;charset=UTF-8", body=b"[]"),
+                         FakeRequest()] if requests is None else requests
         self.handlers = []
         self.args = []
         self.waited = 0
@@ -203,10 +206,10 @@ def test_fetch_library_refuses_a_page_with_no_library_request():
     assert page.waited >= 30_000
 
 
-def test_fetch_library_refuses_a_request_that_is_not_a_form():
+def test_fetch_library_skips_server_actions_that_are_not_the_library_form():
     page = FakePage([], requests=[FakeRequest(ctype="text/plain;charset=UTF-8",
                                               body=b'["x"]')])
-    with pytest.raises(MalformedLibrary):
+    with pytest.raises(MalformedLibrary, match="made no library request"):
         _fetch(page)
 
 
@@ -224,8 +227,8 @@ def test_fetch_library_waits_between_pages(monkeypatch):
     assert sleeps == [4.0, 4.0]
 
 
-def test_the_login_window_opens_on_the_library(monkeypatch):
-    launched = []
+def test_the_login_window_opens_on_the_library_with_a_local_debug_port(monkeypatch):
+    launched, watched = [], []
 
     class Proc:
         def wait(self):
@@ -234,8 +237,116 @@ def test_the_login_window_opens_on_the_library(monkeypatch):
     monkeypatch.setattr(humble_api.subprocess, "Popen",
                         lambda args: launched.append(args) or Proc())
     monkeypatch.setattr(humble_api, "_chromium_path", lambda: "chromium.exe")
+    monkeypatch.setattr(humble_api, "_keep_sign_in",
+                        lambda port, proc: watched.append(port))
     humble_api.manual_login("profile")
-    assert launched[0][-1] == LIB
+    args = launched[0]
+    assert args[-1] == LIB
+    assert f"--remote-debugging-port={watched[0]}" in args
+    # Nothing in the window is automated: Google refuses sign-in there.
+    assert not any(a.startswith("--enable-automation") for a in args)
+
+
+NOW = 1_800_000_000
+
+
+def _cookie(name, domain=".humblebundle.com", expires=-1):
+    return {"name": name, "value": "v", "domain": domain, "path": "/",
+            "expires": expires, "httpOnly": True, "secure": True, "sameSite": "Lax"}
+
+
+def test_only_humbles_session_cookies_are_kept_and_for_thirty_days():
+    kept = humble_api._cookies_to_keep([
+        _cookie("ory_session_example"),
+        _cookie("csrf_cookie", expires=NOW + 100),
+        _cookie("SID", domain=".google.com"),
+    ], NOW)
+    assert [c["name"] for c in kept] == ["ory_session_example"]
+    assert kept[0]["expires"] == NOW + 30 * 24 * 3600
+    assert kept[0]["httpOnly"] is True and kept[0]["domain"] == ".humblebundle.com"
+
+
+class _Answer:
+    def __init__(self, status):
+        self.ok = status is not None
+        self.payload = {"status": status}
+
+    def json(self):
+        return self.payload
+
+
+class _FakeContext:
+    def __init__(self, statuses):
+        self.statuses = list(statuses)
+        self.request = self
+        self.added = []
+
+    def get(self, url):
+        assert url.endswith("/api/auth/session-status")
+        return _Answer(self.statuses.pop(0))
+
+    def cookies(self):
+        return [_cookie("ory_session_example"), _cookie("csrf_cookie", expires=NOW + 9)]
+
+    def add_cookies(self, cookies):
+        self.added.extend(cookies)
+
+
+class _Running:
+    def __init__(self, exits_after=None):
+        self.polls = 0
+        self.exits_after = exits_after
+
+    def poll(self):
+        self.polls += 1
+        return 0 if self.exits_after and self.polls > self.exits_after else None
+
+
+def test_the_sign_in_is_kept_once_humble_reports_it():
+    ctx = _FakeContext(["anonymous", None, "authenticated"])
+    naps = []
+    assert humble_api._wait_and_keep(ctx, _Running(), naps.append, lambda: NOW) is True
+    assert [c["name"] for c in ctx.added] == ["ory_session_example"]
+    assert len(naps) == 2
+
+
+def test_closing_the_window_before_signing_in_keeps_nothing():
+    ctx = _FakeContext(["anonymous"] * 5)
+    assert humble_api._wait_and_keep(ctx, _Running(exits_after=2),
+                                     lambda s: None, lambda: NOW) is False
+    assert ctx.added == []
+
+
+class _FakePlaywright:
+    def __init__(self, launches):
+        self.chromium = self
+        self.launches = launches
+        self.executable_path = "chromium.exe"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def launch_persistent_context(self, profile_dir, **kw):
+        self.launches.append(kw)
+        ctx = Mock()
+        ctx.pages = []
+        ctx.cookies.return_value = []
+        return ctx
+
+
+def test_the_library_is_fetched_in_a_visible_window(monkeypatch):
+    # Measured 2026-11-24: Humble answers every Library Server Action from
+    # headless Chromium with 403, the page's own calls included.
+    import playwright.sync_api
+    launches = []
+    monkeypatch.setattr(playwright.sync_api, "sync_playwright",
+                        lambda: _FakePlaywright(launches))
+    monkeypatch.setattr(humble_api, "_fetch_pages", lambda *a: None)
+    humble_api.fetch_library("profile", delay=0)
+    assert launches[0]["headless"] is False
 
 
 def _page_resp(text, status=200):
