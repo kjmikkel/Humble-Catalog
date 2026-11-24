@@ -239,55 +239,34 @@ def _register_write_routes(app):
     of those. Registered only by create_app, never on the LAN app."""
     conn = _conn
 
-    def _key_ref():
-        """(gamekey, machine_name) from the request body, or (None, None).
+    def _key_id():
+        """The key_id from the request body, or None.
 
-        Both travel in a POST body, never a query string: machine_name is
-        derived from the product title, so it names something owned, and
-        query strings reach access logs and browser history. Same reason
-        filter-aware export posts its id list rather than passing it.
+        In a POST body, never a query string: a legacy key_id carries a
+        machine_name derived from the product title, so it names something
+        owned, and query strings reach access logs and browser history.
         """
-        data = _json_object()
-        gamekey, machine_name = data.get("gamekey"), data.get("machine_name")
-        if not isinstance(gamekey, str) or not gamekey \
-                or not isinstance(machine_name, str) or not machine_name:
-            return None, None
-        return gamekey, machine_name
+        key_id = _json_object().get("key_id")
+        return key_id if isinstance(key_id, str) and key_id else None
 
     @app.post("/api/keys/hide")
     def hide_key():
-        gamekey, machine_name = _key_ref()
-        if gamekey is None:
-            return jsonify({"error": "gamekey and machine_name required"}), 400
-        exists = conn().execute(
-            "SELECT 1 FROM external_keys WHERE gamekey=? AND machine_name=?",
-            (gamekey, machine_name)).fetchone()
-        if not exists:
+        key_id = _key_id()
+        if key_id is None:
+            return jsonify({"error": "key_id required"}), 400
+        if not keys.hide(conn(), key_id,
+                         dt.datetime.now(dt.timezone.utc).isoformat()):
             return jsonify({"error": "no such key"}), 400
-        # OR IGNORE, so hiding twice keeps the first timestamp rather than
-        # refreshing it: the date answers "when did I decide this", and a
-        # second click is not a second decision.
-        conn().execute(
-            "INSERT OR IGNORE INTO hidden_keys "
-            "(gamekey, machine_name, hidden_at) VALUES (?,?,?)",
-            (gamekey, machine_name,
-             dt.datetime.now(dt.timezone.utc).isoformat()))
-        conn().commit()
         return jsonify({"ok": True})
 
     @app.post("/api/keys/unhide")
     def unhide_key():
-        gamekey, machine_name = _key_ref()
-        if gamekey is None:
-            return jsonify({"error": "gamekey and machine_name required"}), 400
-        # No existence check against external_keys, unlike hide, and not an
-        # oversight: a hide outlives the key it names -- every hide is
-        # stale straight after a reset -- and those are exactly the rows
-        # most in need of removing. Do not "tidy" this into symmetry.
-        conn().execute(
-            "DELETE FROM hidden_keys WHERE gamekey=? AND machine_name=?",
-            (gamekey, machine_name))
-        conn().commit()
+        key_id = _key_id()
+        if key_id is None:
+            return jsonify({"error": "key_id required"}), 400
+        # No existence check, unlike hide, and not an oversight: see
+        # keys.unhide. Do not "tidy" this into symmetry.
+        keys.unhide(conn(), key_id)
         return jsonify({"ok": True})
 
     def _item_exists(item_id):

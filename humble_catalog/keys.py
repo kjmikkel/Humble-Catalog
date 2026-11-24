@@ -93,30 +93,112 @@ def _store_pools(conn):
             for store, entries in pools.items()}
 
 
-def _key_rows(conn):
-    """Every key joined to its bundle and any hide, blob already parsed.
+LEGACY = "legacy:"
 
-    Parsed in Python rather than with SQL json_extract: one parse yields
-    expiry_date, redeemed_key_val and key_type_human_name, where SQL would
-    need three calls, and a blob that is not JSON skips its row instead of
-    failing the whole query. machine_name used to come out of the blob too
-    and is now a column, so the field that decides a key's identity is no
-    longer read out of JSON.
+
+def _legacy(conn):
+    """True while the keys are still the order API's (before the first
+    library harvest after schema 14)."""
+    return db.keys_table(conn) == "external_keys_legacy"
+
+
+def _hides_by_entitlement(conn):
+    return "entitlement_id" in {
+        r[1] for r in conn.execute("PRAGMA table_info(hidden_keys)")}
+
+
+def _key_rows(conn):
+    """Every key with its bundle name and any hide, blob already parsed.
+
+    Each row carries `key_id`, the one name the viewer uses to hide or
+    unhide it: the entitlement id, or "legacy:<gamekey>:<machine_name>"
+    while the order API's keys are still in place. Parsed in Python rather
+    than with SQL json_extract, so a blob that is not JSON skips its
+    fields instead of failing the whole query.
     """
-    for row in conn.execute(
-            "SELECT k.human_name AS product, k.key_type AS key_type, "
-            "       k.gamekey AS gamekey, k.machine_name AS machine_name, "
-            "       k.raw AS raw, h.hidden_at AS hidden_at, "
-            "       b.name AS bundle, b.url AS bundle_url, "
-            "       b.purchased_at AS purchased_at "
-            "FROM external_keys k JOIN bundles b ON b.gamekey = k.gamekey "
-            "LEFT JOIN hidden_keys h ON h.gamekey = k.gamekey "
-            "                       AND h.machine_name = k.machine_name"):
+    if _legacy(conn):
+        sql = ("SELECT k.human_name AS product, k.key_type AS key_type, "
+               "       k.machine_name AS machine_name, k.raw AS raw, "
+               "       k.bundle_name AS bundle, h.hidden_at AS hidden_at, "
+               f"       '{LEGACY}' || k.gamekey || ':' || k.machine_name AS key_id "
+               "FROM external_keys_legacy k LEFT JOIN hidden_keys h "
+               "  ON h.gamekey = k.gamekey AND h.machine_name = k.machine_name")
+    elif _hides_by_entitlement(conn):
+        sql = ("SELECT k.human_name AS product, k.key_type AS key_type, "
+               "       k.machine_name AS machine_name, k.raw AS raw, "
+               "       k.bundle_name AS bundle, h.hidden_at AS hidden_at, "
+               "       k.entitlement_id AS key_id "
+               "FROM external_keys k LEFT JOIN hidden_keys h "
+               "  ON h.entitlement_id = k.entitlement_id")
+    else:
+        # Library keys beside order-API hides: only between the migration
+        # and a harvest that has not yet swapped them, so nothing is hidden.
+        sql = ("SELECT k.human_name AS product, k.key_type AS key_type, "
+               "       k.machine_name AS machine_name, k.raw AS raw, "
+               "       k.bundle_name AS bundle, NULL AS hidden_at, "
+               "       k.entitlement_id AS key_id FROM external_keys k")
+    for row in conn.execute(sql):
         try:
             raw = json.loads(row["raw"]) if row["raw"] else {}
         except ValueError:
             raw = {}
-        yield row, raw
+        yield row, raw if isinstance(raw, dict) else {}
+
+
+def _key_fields(conn, raw):
+    """(expiry text, revealed, label) from a key's stored blob.
+
+    The library's key entitlement says when it stops being redeemable in
+    redemptionExpiryDate, or failing that unavailableAfter, and whether it
+    was revealed in the `revealed` the harvest recorded in place of the
+    key itself. The order API's blob said both differently; it is read
+    only until the first library harvest replaces it.
+    """
+    if _legacy(conn):
+        return (raw.get("expiry_date"), bool(raw.get("redeemed_key_val")),
+                raw.get("key_type_human_name"))
+    return (raw.get("redemptionExpiryDate") or raw.get("unavailableAfter"),
+            raw.get("revealed") is True, None)
+
+
+def hide(conn, key_id, now):
+    """Mark a key resolved. False when `key_id` names no current key.
+
+    OR IGNORE, so hiding twice keeps the first timestamp: the date answers
+    "when did I decide this", and a second click is not a second decision.
+    """
+    if key_id.startswith(LEGACY):
+        gamekey, _, machine_name = key_id[len(LEGACY):].partition(":")
+        if not _legacy(conn) or not conn.execute(
+                "SELECT 1 FROM external_keys_legacy WHERE gamekey=? AND "
+                "machine_name=?", (gamekey, machine_name)).fetchone():
+            return False
+        conn.execute("INSERT OR IGNORE INTO hidden_keys (gamekey, machine_name, "
+                     "hidden_at) VALUES (?,?,?)", (gamekey, machine_name, now))
+    else:
+        if _legacy(conn) or not _hides_by_entitlement(conn) or not conn.execute(
+                "SELECT 1 FROM external_keys WHERE entitlement_id=?",
+                (key_id,)).fetchone():
+            return False
+        conn.execute("INSERT OR IGNORE INTO hidden_keys (entitlement_id, "
+                     "hidden_at) VALUES (?,?)", (key_id, now))
+    conn.commit()
+    return True
+
+
+def unhide(conn, key_id):
+    """Drop a hide. No check that the key still exists, deliberately: a
+    hide outlives the key it names, and those are the ones most in need of
+    removing."""
+    if key_id.startswith(LEGACY):
+        if _hides_by_entitlement(conn):
+            return
+        gamekey, _, machine_name = key_id[len(LEGACY):].partition(":")
+        conn.execute("DELETE FROM hidden_keys WHERE gamekey=? AND machine_name=?",
+                     (gamekey, machine_name))
+    elif _hides_by_entitlement(conn):
+        conn.execute("DELETE FROM hidden_keys WHERE entitlement_id=?", (key_id,))
+    conn.commit()
 
 
 def stale_hides(conn):
@@ -131,44 +213,26 @@ def stale_hides(conn):
     `matched` is not stale, but `matched` rows are not in `rows` either,
     so the cheap version would count it.
     """
-    return conn.execute(
-        "SELECT COUNT(*) FROM hidden_keys h WHERE NOT EXISTS ("
-        "  SELECT 1 FROM external_keys k "
-        "   WHERE k.gamekey = h.gamekey "
-        "     AND k.machine_name = h.machine_name)").fetchone()[0]
-
-
-def missing_keys(conn):
-    """Products whose tpks are in raw_orders but not in external_keys.
-
-    Non-zero only until the first `reparse` after external_keys was
-    re-keyed on (gamekey, machine_name). The old (gamekey, human_name)
-    key silently dropped every storefront but the last of a multi-store
-    product, and a migration that copies the table cannot recover rows
-    that were never in it -- only a reparse from the cached orders can.
-
-    Reported here rather than from the migration because db.py never
-    prints: connect() runs in every command, in every test, and once per
-    thread in the viewer. A line in a report the owner already reads is
-    also the better home, since it self-clears after the reparse where a
-    one-shot migration message can be missed forever.
-
-    One row-value NOT IN against the migrated table, measured at 33 ms on
-    a 2,275-key catalog. json_each(NULL) yields no rows, so an order with
-    no tpkd_dict needs no guard.
-
-    A tpk carrying no machine_name would compare NULL and be skipped
-    rather than reported. None exists -- 2,278 of 2,278, across 13 key
-    types -- and parse_order subscripts the field for the same reason.
-    """
-    return [{"product": r["product"], "lost": r["lost"]} for r in conn.execute(
-        "SELECT json_extract(t.value, '$.human_name') AS product, "
-        "       COUNT(*) AS lost "
-        "  FROM raw_orders r, "
-        "       json_each(json_extract(r.json, '$.tpkd_dict.all_tpks')) t "
-        " WHERE (r.gamekey, json_extract(t.value, '$.machine_name')) NOT IN "
-        "       (SELECT gamekey, machine_name FROM external_keys) "
-        " GROUP BY product ORDER BY lost DESC, product")]
+    if _hides_by_entitlement(conn):
+        stale = conn.execute(
+            "SELECT COUNT(*) FROM hidden_keys h WHERE NOT EXISTS ("
+            "  SELECT 1 FROM external_keys k "
+            "   WHERE k.entitlement_id = h.entitlement_id)").fetchone()[0]
+    elif _legacy(conn):
+        stale = conn.execute(
+            "SELECT COUNT(*) FROM hidden_keys h WHERE NOT EXISTS ("
+            "  SELECT 1 FROM external_keys_legacy k "
+            "   WHERE k.gamekey = h.gamekey "
+            "     AND k.machine_name = h.machine_name)").fetchone()[0]
+    else:
+        stale = 0
+    # The order-API hides the first library harvest could not match to a
+    # key (store._swap_hides): kept rather than dropped, so counted here.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='hidden_keys_unmapped'").fetchone():
+        stale += conn.execute(
+            "SELECT COUNT(*) FROM hidden_keys_unmapped").fetchone()[0]
+    return stale
 
 
 def report(conn, now=None):
@@ -177,8 +241,8 @@ def report(conn, now=None):
     `now` is injectable so the expiry arithmetic is testable; it defaults
     to the current UTC time.
 
-    Returns {total, counts, reported, expiring, stale_hides, missing_keys,
-    libraries, rows}. `rows` holds only the reported states -- `matched`
+    Returns {total, counts, reported, expiring, stale_hides, libraries,
+    rows}. `rows` holds only the reported states -- `matched`
     is the answer "nothing to do here" and lives in `counts` alone.
 
     Each row carries `hidden_at`; rows are never filtered here. Both
@@ -216,7 +280,8 @@ def report(conn, now=None):
         counts[state] += 1
         if state == "matched":
             continue
-        expires = parse_expiry(raw.get("expiry_date"))
+        expiry, revealed, label = _key_fields(conn, raw)
+        expires = parse_expiry(expiry)
         expired = expires is not None and expires < now
         # Three groups, not one ascending column. The backlog asked for
         # "expiry ascending with undated rows last so the rows that can
@@ -226,9 +291,9 @@ def report(conn, now=None):
         #   0  a live expiry, soonest first -- can still be lost
         #   1  no expiry date
         #   2  already expired, most recent first
-        # Ties break on purchased_at then the product name, so the order is
-        # a pure function of the data rather than of the query plan.
-        tie = (row["purchased_at"] or "", (row["product"] or "").lower())
+        # Ties break on the product name, then the key, so the order is a
+        # pure function of the data rather than of the query plan.
+        tie = ((row["product"] or "").lower(), row["key_id"])
         if expires is None:
             rank = (1, 0.0, *tie)
         elif expired:
@@ -238,19 +303,11 @@ def report(conn, now=None):
         ranked.append((rank, {
             "product": row["product"],
             "machine_name": row["machine_name"],
-            "gamekey": row["gamekey"],
+            "key_id": row["key_id"],
             "store": store,
-            # The 52-value display string, used ONLY as a label. Every
-            # decision above came from key_type's 12 clean machine values,
-            # so this column's `Other`/`other` collision stays cosmetic.
-            "key_type_label": raw.get("key_type_human_name")
-                              or row["key_type"] or "",
+            # A label only: every decision above came from key_type.
+            "key_type_label": label or row["key_type"] or "",
             "bundle": row["bundle"],
-            # The stored bundles.url -- the same address the Library
-            # table's bundle tags link to, rather than a second copy of
-            # the /downloads?key= format built from the gamekey here.
-            "bundle_url": row["bundle_url"],
-            "purchased_at": row["purchased_at"],
             "expires": expires.isoformat() if expires else None,
             "expired": expired,
             # Whole days, floored, and None once the date has passed --
@@ -260,7 +317,7 @@ def report(conn, now=None):
             # "revealed", never "redeemed": Humble sets this the moment the
             # key's value is DISPLAYED. The key that motivated this whole
             # feature reads as redeemed and had never been activated.
-            "revealed": bool(raw.get("redeemed_key_val")),
+            "revealed": revealed,
             "state": state,
             # An annotation, not a fourth state: the row keeps whichever
             # of the three it earned, and `counts` still holds it. The
@@ -283,7 +340,6 @@ def report(conn, now=None):
                         if r["expires"] is not None and not r["expired"]
                         and not r["hidden_at"]),
         "stale_hides": stale_hides(conn),
-        "missing_keys": missing_keys(conn),
         "libraries": libraries,
         "rows": rows,
     }
@@ -429,12 +485,6 @@ def format_report(report, encoding="utf-8", show_all=False, hidden=False):
         lines.append(f"  {n:,} {'key is' if n == 1 else 'keys are'} for "
                      f"stores with no importer -- for those, 'in no "
                      f"library' cannot be checked at all.")
-    missing = report["missing_keys"]
-    if missing:
-        total_lost = sum(m["lost"] for m in missing)
-        named = ", ".join(f"{m['product']} ({m['lost']})" for m in missing[:5])
-        lines.append(f"  {total_lost:,} keys in your orders are missing from "
-                     f"the catalog: {named}. Run 'reparse' to recover them.")
     lines.append("  Matching is by title and APPROXIMATE. A revealed key was "
                  "only displayed, which is not the same as activated.")
     # Degraded at the CLI boundary only, exactly as bundle_preview does:

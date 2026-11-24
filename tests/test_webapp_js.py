@@ -1419,34 +1419,30 @@ def test_active_filter_remove_buttons_avoid_the_tag_x_class():
 
 
 _KEY_PAYLOAD = """{
-  total: 5, reported: 4, expiring: 1, stale_hides: 0, missing_keys: [],
+  total: 5, reported: 4, expiring: 1, stale_hides: 0,
   counts: {matched: 1, unredeemed: 2, uncertain: 1, uncheckable: 1},
   libraries: {steam: {count: 2, imported_at: "2026-07-25T00:00:00"}},
   rows: [
-    {product: "Amber Hollow", machine_name: "amberhollow_ex", gamekey: "kv789",
-     store: "steam", key_type_label: "Steam",
+    {product: "Amber Hollow", machine_name: "amberhollow_ex",
+     key_id: "ent-amberhollow", store: "steam", key_type_label: "steam",
      bundle: "Humble Game Bundle: Expiring Keys",
-     bundle_url: "https://example.invalid/kv789",
-     purchased_at: "2024-01-02T00:00:00", expires: "2099-08-11T00:00:00+00:00",
+     expires: "2099-08-11T00:00:00+00:00",
      expired: false, days_left: 12, revealed: true, state: "unredeemed",
      hidden_at: null, near_match: null},
-    {product: "Starfall Rally Turbo", machine_name: "srt_ex", gamekey: "kv789",
-     store: "steam", key_type_label: "Steam",
+    {product: "Starfall Rally Turbo", machine_name: "srt_ex",
+     key_id: "ent-srt", store: "steam", key_type_label: "steam",
      bundle: "Humble Game Bundle: Key Vault",
-     bundle_url: "https://example.invalid/kv789", purchased_at: null,
      expires: null, expired: false, days_left: null, revealed: false,
      state: "uncertain", hidden_at: null,
      near_match: {owned_title: "Starfall Rally", score: 0.86}},
-    {product: "Verdant Reach", machine_name: "verdantreach_ex", gamekey: "kv789",
-     store: "uplay", key_type_label: "Uplay",
-     bundle: "Humble Game Bundle: Key Vault", bundle_url: null,
-     purchased_at: null,
+    {product: "Verdant Reach", machine_name: "verdantreach_ex",
+     key_id: "ent-verdantreach", store: "uplay", key_type_label: "uplay",
+     bundle: "Humble Game Bundle: Key Vault",
      expires: null, expired: false, days_left: null, revealed: false,
      state: "uncheckable", hidden_at: null, near_match: null},
-    {product: "Cinder Vale", machine_name: "cindervale_ex", gamekey: "kv789",
-     store: "steam", key_type_label: "Steam",
+    {product: "Cinder Vale", machine_name: "cindervale_ex",
+     key_id: "ent-cindervale", store: "steam", key_type_label: "steam",
      bundle: "Humble Game Bundle: Key Vault",
-     bundle_url: "https://example.invalid/kv789", purchased_at: null,
      expires: null, expired: false, days_left: null, revealed: true,
      state: "unredeemed", hidden_at: "2026-07-31T00:00:00+00:00",
      near_match: null}
@@ -1682,6 +1678,36 @@ def test_the_table_offers_hide_and_unhide():
     assert ">unhide</button>" in html
     assert "2026-07-31" in html
 
+
+
+def test_the_key_table_has_no_purchased_column_and_no_bundle_link():
+    # Humble's library carries no order date or order link since the
+    # 2026-11 redesign, so neither is shown for any key.
+    html = _with_keys('(app.renderKeys(), dom.writes["#keys-panel"])')
+    assert "<th>Purchased</th>" not in html
+    assert "Humble Game Bundle: Expiring Keys" in html
+    assert "tag-link" not in html and "<a " not in html
+
+
+def test_the_hide_button_carries_the_key_id():
+    html = _with_keys('(app.renderKeys(), dom.writes["#keys-panel"])')
+    assert 'data-key-id="ent-amberhollow"' in html
+    assert "data-gamekey" not in html
+
+
+def test_hiding_posts_the_key_id_and_nothing_else():
+    sent = _with_keys("""(async () => {
+      const posts = [];
+      app.setFetch(async (url, opts) => {
+        posts.push([url, opts && opts.body]);
+        return {ok: true, json: async () => ({ok: true})};
+      });
+      await app.toggleKeyHidden("ent-amberhollow");
+      await app.toggleKeyHidden("ent-cindervale");
+      return posts;
+    })()""")
+    assert sent == [["/api/keys/hide", '{"key_id":"ent-amberhollow"}'],
+                    ["/api/keys/unhide", '{"key_id":"ent-cindervale"}']]
 
 # A bulk write is followed by load(), which drives every panel loader.
 # Answering them all matters: loadDupes() reading the wrong shape leaves

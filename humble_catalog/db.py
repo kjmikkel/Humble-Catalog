@@ -35,18 +35,18 @@ CREATE TABLE IF NOT EXISTS external_keys (
   entitlement_id TEXT PRIMARY KEY, machine_name TEXT NOT NULL,
   bundle_name TEXT, human_name TEXT, key_type TEXT, game_key TEXT, raw TEXT);
 /* The owner's "wherever this one ended up, I know it is resolved". Keyed
-   on the pair rather than machine_name alone because 128 games are keyed
-   in more than one bundle, and one bundle's key may have landed while the
-   other's did not -- the hide is per key, not per game.
+   on the key's entitlement id rather than the game, because many games
+   are keyed in more than one bundle and one bundle's key may have landed
+   while the other's did not -- the hide is per key, not per game. A
+   catalog from before schema 14 keeps its (gamekey, machine_name) hides
+   until the first library harvest maps them (store._swap_hides).
    No foreign key to external_keys, deliberately and against the
    convention around it: a hide has to OUTLIVE the row it names. It is
    absent from reset.DERIVED_TABLES on purpose, so a reset wipes the keys
    and keeps the hides, and an FK would either cascade them away or make
    the reset fail. keys.stale_hides reports the hides left dangling. */
 CREATE TABLE IF NOT EXISTS hidden_keys (
-  gamekey TEXT NOT NULL, machine_name TEXT NOT NULL,
-  hidden_at TEXT NOT NULL,
-  PRIMARY KEY (gamekey, machine_name));
+  entitlement_id TEXT PRIMARY KEY, hidden_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS enrichment (
   item_id INTEGER PRIMARY KEY REFERENCES items(id),
   genre TEXT, series TEXT, series_number REAL, authors TEXT, narrator TEXT,

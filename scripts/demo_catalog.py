@@ -96,9 +96,9 @@ DEMO_KEYS = [
      {"redemptionExpiryDate": "2020-02-29T00:00:00"}),
 ]
 
-# (gamekey, machine_name) of the one key the owner has marked resolved,
+# (machine_name, hidden_at) of the one key the owner has marked resolved,
 # so the Hidden chip is not permanently empty.
-DEMO_HIDDEN = [("kv1", "cindervale_steam", "2026-07-31T00:00:00+00:00")]
+DEMO_HIDDEN = [("cindervale_steam", "2026-07-31T00:00:00+00:00")]
 
 # A spread chosen to light up the viewer's surfaces, not just one
 # feature: every type, a same-type duplicate pair for the Duplicates
@@ -249,10 +249,10 @@ def seed(db_path):
              human_name, key_type,
              json.dumps({"title": human_name, "type": key_type,
                          "revealed": False, **raw})))
-    for gamekey, machine_name, hidden_at in DEMO_HIDDEN:
+    for machine_name, hidden_at in DEMO_HIDDEN:
         conn.execute(
-            "INSERT INTO hidden_keys (gamekey, machine_name, hidden_at) "
-            "VALUES (?,?,?)", (gamekey, machine_name, hidden_at))
+            "INSERT INTO hidden_keys (entitlement_id, hidden_at) VALUES (?,?)",
+            (demo_key_id(machine_name), hidden_at))
     conn.commit()
     conn.close()
 

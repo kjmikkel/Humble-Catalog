@@ -1,9 +1,15 @@
 import datetime as dt
 import json
 
-from humble_catalog import db, import_games, keys, titles
+from humble_catalog import db, import_games, keys, library, store, titles
+
+from test_migrate_library_harvest import GAMES, _old_catalog
 
 NOW = dt.datetime(2026, 7, 30, tzinfo=dt.timezone.utc)
+
+
+def _key_id(product):
+    return "ent-" + product.lower().replace(" ", "")
 
 
 def _conn(tmp_path, rows, library=(("steam", "Widget Quest"),),
@@ -16,25 +22,21 @@ def _conn(tmp_path, rows, library=(("steam", "Widget Quest"),),
     the owner has marked resolved.
     """
     conn = db.connect(tmp_path / "catalog.db")
-    conn.execute("INSERT INTO bundles (gamekey, name, url, purchased_at) "
-                 "VALUES ('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789', '2024-01-02T00:00:00')")
     for product, key_type, extra in rows:
         machine = product.lower().replace(" ", "") + "_ex"
-        raw = {"human_name": product, "key_type": key_type,
-               "machine_name": machine,
-               "key_type_human_name": key_type.title()}
+        # The stored blob: a key entitlement after strip_key_text.
+        raw = {"id": _key_id(product), "title": product, "type": key_type,
+               "revealed": False}
         raw.update(extra or {})
         conn.execute(
-            "INSERT INTO external_keys "
-            "(gamekey, machine_name, human_name, key_type, raw) "
-            "VALUES ('kv789', ?, ?, ?, ?)",
-            (machine, product, key_type, json.dumps(raw)))
+            "INSERT INTO external_keys (entitlement_id, machine_name, "
+            "bundle_name, human_name, key_type, raw) "
+            "VALUES (?, ?, 'Humble Game Bundle: Key Vault', ?, ?, ?)",
+            (_key_id(product), machine, product, key_type, json.dumps(raw)))
     for product in hidden:
         conn.execute(
-            "INSERT INTO hidden_keys (gamekey, machine_name, hidden_at) "
-            "VALUES ('kv789', ?, '2026-07-31T00:00:00+00:00')",
-            (product.lower().replace(" ", "") + "_ex",))
+            "INSERT INTO hidden_keys (entitlement_id, hidden_at) "
+            "VALUES (?, '2026-07-31T00:00:00+00:00')", (_key_id(product),))
     conn.commit()
     for store in imported:
         games = [{"store_id": f"{store}-{n}", "title": title,
@@ -157,14 +159,12 @@ def test_a_matched_key_is_counted_but_not_listed(tmp_path):
 
 
 def test_a_row_carries_its_bundle_machine_name_and_reveal_state(tmp_path):
-    rows = _rows(tmp_path, [("Cinder Vale", "steam",
-                             {"redeemed_key_val": "ABCDE-FGHIJ"})])
+    rows = _rows(tmp_path, [("Cinder Vale", "steam", {"revealed": True})])
     row = rows[0]
     assert row["bundle"] == "Humble Game Bundle: Key Vault"
     assert row["machine_name"] == "cindervale_ex"
-    assert row["gamekey"] == "kv789"
+    assert row["key_id"] == "ent-cindervale"
     assert row["store"] == "steam"
-    assert row["purchased_at"] == "2024-01-02T00:00:00"
     # "revealed", never "redeemed": Humble sets this field the moment the
     # key's value is DISPLAYED, which says nothing about activation.
     assert row["revealed"] is True
@@ -192,7 +192,7 @@ def test_an_expired_unmatched_key_is_still_listed(tmp_path):
     # Dropping it would hide that a key was lost, which is worth knowing
     # once even though nothing can be done about it.
     rows = _rows(tmp_path, [("Glass Meridian", "steam",
-                             {"expiry_date": "2026-07-01T00:00:00"})])
+                             {"redemptionExpiryDate": "2026-07-01T00:00:00"})])
     assert [r["product"] for r in rows] == ["Glass Meridian"]
     assert rows[0]["expired"] is True
     assert rows[0]["days_left"] is None
@@ -200,7 +200,7 @@ def test_an_expired_unmatched_key_is_still_listed(tmp_path):
 
 def test_a_live_expiry_reports_the_days_left(tmp_path):
     rows = _rows(tmp_path, [("Amber Hollow", "steam",
-                             {"expiry_date": "2026-08-11T00:00:00"})])
+                             {"redemptionExpiryDate": "2026-08-11T00:00:00"})])
     assert rows[0]["expired"] is False
     assert rows[0]["days_left"] == 12
 
@@ -209,9 +209,9 @@ def test_rows_sort_live_expiry_then_undated_then_expired(tmp_path):
     # Plain ascending would put the dead rows on top. Three groups, so the
     # rows that can still be lost come first -- what the backlog asked for.
     rows = _rows(tmp_path, [
-        ("Glass Meridian", "steam", {"expiry_date": "2026-07-01T00:00:00"}),
+        ("Glass Meridian", "steam", {"redemptionExpiryDate": "2026-07-01T00:00:00"}),
         ("Cinder Vale", "steam", None),
-        ("Amber Hollow", "steam", {"expiry_date": "2026-08-11T00:00:00"}),
+        ("Amber Hollow", "steam", {"redemptionExpiryDate": "2026-08-11T00:00:00"}),
     ])
     assert [r["product"] for r in rows] == [
         "Amber Hollow", "Cinder Vale", "Glass Meridian"]
@@ -219,16 +219,16 @@ def test_rows_sort_live_expiry_then_undated_then_expired(tmp_path):
 
 def test_the_soonest_live_expiry_comes_first(tmp_path):
     rows = _rows(tmp_path, [
-        ("Cinder Vale", "steam", {"expiry_date": "2026-09-01T00:00:00"}),
-        ("Amber Hollow", "steam", {"expiry_date": "2026-08-11T00:00:00"}),
+        ("Cinder Vale", "steam", {"redemptionExpiryDate": "2026-09-01T00:00:00"}),
+        ("Amber Hollow", "steam", {"redemptionExpiryDate": "2026-08-11T00:00:00"}),
     ])
     assert [r["product"] for r in rows] == ["Amber Hollow", "Cinder Vale"]
 
 
 def test_the_most_recently_expired_comes_first(tmp_path):
     rows = _rows(tmp_path, [
-        ("Cinder Vale", "steam", {"expiry_date": "2025-01-01T00:00:00"}),
-        ("Glass Meridian", "steam", {"expiry_date": "2026-07-01T00:00:00"}),
+        ("Cinder Vale", "steam", {"redemptionExpiryDate": "2025-01-01T00:00:00"}),
+        ("Glass Meridian", "steam", {"redemptionExpiryDate": "2026-07-01T00:00:00"}),
     ])
     assert [r["product"] for r in rows] == ["Glass Meridian", "Cinder Vale"]
 
@@ -243,8 +243,8 @@ def test_undated_rows_tie_break_deterministically(tmp_path):
 
 def test_expiring_counts_only_rows_that_can_still_be_lost(tmp_path):
     conn = _conn(tmp_path, [
-        ("Amber Hollow", "steam", {"expiry_date": "2026-08-11T00:00:00"}),
-        ("Glass Meridian", "steam", {"expiry_date": "2026-07-01T00:00:00"}),
+        ("Amber Hollow", "steam", {"redemptionExpiryDate": "2026-08-11T00:00:00"}),
+        ("Glass Meridian", "steam", {"redemptionExpiryDate": "2026-07-01T00:00:00"}),
         ("Cinder Vale", "steam", None)])
     try:
         assert keys.report(conn, now=NOW)["expiring"] == 1
@@ -277,7 +277,7 @@ def test_the_summary_line_accounts_for_every_key(tmp_path):
 
 def test_the_default_prints_only_the_rows_that_can_still_be_lost(tmp_path):
     text = _text(tmp_path, [
-        ("Amber Hollow", "steam", {"expiry_date": "2026-08-11T00:00:00"}),
+        ("Amber Hollow", "steam", {"redemptionExpiryDate": "2026-08-11T00:00:00"}),
         ("Cinder Vale", "steam", None)])
     assert "Amber Hollow" in text
     assert "in 12 days" in text
@@ -287,9 +287,9 @@ def test_the_default_prints_only_the_rows_that_can_still_be_lost(tmp_path):
 
 def test_all_prints_the_undated_and_expired_rows_too(tmp_path):
     text = _text(tmp_path, [
-        ("Amber Hollow", "steam", {"expiry_date": "2026-08-11T00:00:00"}),
+        ("Amber Hollow", "steam", {"redemptionExpiryDate": "2026-08-11T00:00:00"}),
         ("Cinder Vale", "steam", None),
-        ("Glass Meridian", "steam", {"expiry_date": "2026-07-01T00:00:00"})],
+        ("Glass Meridian", "steam", {"redemptionExpiryDate": "2026-07-01T00:00:00"})],
         show_all=True)
     for name in ("Amber Hollow", "Cinder Vale", "Glass Meridian"):
         assert name in text
@@ -340,7 +340,7 @@ def test_a_key_expiring_today_says_today(tmp_path):
     # says. Found by running the command, not by a test -- and keys.js
     # renders the same word, so one key cannot read two ways.
     text = _text(tmp_path, [("Amber Hollow", "steam",
-                             {"expiry_date": "2026-07-30T18:00:00"})])
+                             {"redemptionExpiryDate": "2026-07-30T18:00:00"})])
     assert "today" in text
     assert "in 0 days" not in text
 
@@ -349,7 +349,7 @@ def test_one_long_name_does_not_widen_every_other_row(tmp_path):
     # A 92-character key name was padding all 63 default rows out past an
     # 80-column console. Past MAX_NAME a name overflows its own row only,
     # so how far past makes no difference to anyone else's line.
-    expiry = {"expiry_date": "2026-08-11T00:00:00"}
+    expiry = {"redemptionExpiryDate": "2026-08-11T00:00:00"}
     lines = []
     for n, length in enumerate((keys.MAX_NAME + 1, keys.MAX_NAME + 60)):
         room = tmp_path / str(n)
@@ -361,14 +361,6 @@ def test_one_long_name_does_not_widen_every_other_row(tmp_path):
     assert lines[0] == lines[1]
     # and the column it pads to is MAX_NAME, not either long name
     assert "Amber Hollow".ljust(keys.MAX_NAME) in lines[0]
-
-
-def test_a_row_carries_its_bundle_url(tmp_path):
-    # The stored bundles.url, not one rebuilt from the gamekey here: the
-    # catalog already knows the address, and deriving a second copy of the
-    # format would be a thing to keep in step for no gain.
-    rows = _rows(tmp_path, [("Cinder Vale", "steam", None)])
-    assert rows[0]["bundle_url"] == "https://example.invalid/kv789"
 
 
 def test_a_hidden_row_is_annotated_not_removed(tmp_path):
@@ -408,7 +400,7 @@ def test_hiding_does_not_change_the_state_counts(tmp_path):
 def test_expiring_ignores_a_hidden_row(tmp_path):
     # The sibling of the tab badge. A hide that silences the row but
     # leaves the badge lit has not stopped the row reappearing.
-    rows = [("Amber Hollow", "steam", {"expiry_date": "2026-08-11T00:00:00"})]
+    rows = [("Amber Hollow", "steam", {"redemptionExpiryDate": "2026-08-11T00:00:00"})]
     conn = _conn(tmp_path, rows, hidden=["Amber Hollow"])
     try:
         assert keys.report(conn, now=NOW)["expiring"] == 0
@@ -443,59 +435,9 @@ def test_a_hide_on_a_matched_key_is_not_stale(tmp_path):
         conn.close()
 
 
-def test_missing_keys_names_what_the_old_primary_key_dropped(tmp_path):
-    # Non-zero only until the first reparse after the re-key. Reported
-    # here rather than from the migration because db.py never prints, and
-    # because a line in the report the owner already reads self-clears
-    # once they reparse, where a one-shot message can be missed forever.
-    conn = _conn(tmp_path, [("Twin Lantern", "steam", None)])
-    try:
-        order = {"gamekey": "kv789", "tpkd_dict": {"all_tpks": [
-            {"human_name": "Twin Lantern", "machine_name": "twinlantern_ex"},
-            {"human_name": "Twin Lantern", "machine_name": "twinlantern_gog"},
-            {"human_name": "Hollowmere", "machine_name": "hollowmere_gog"},
-        ]}}
-        conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) "
-                     "VALUES ('kv789', '2026-07-31T00:00:00', ?)",
-                     (json.dumps(order),))
-        conn.commit()
-        assert keys.report(conn, now=NOW)["missing_keys"] == [
-            {"product": "Hollowmere", "lost": 1},
-            {"product": "Twin Lantern", "lost": 1}]
-    finally:
-        conn.close()
-
-
-def test_missing_keys_is_empty_when_every_tpk_is_stored(tmp_path):
-    conn = _conn(tmp_path, [("Twin Lantern", "steam", None)])
-    try:
-        order = {"gamekey": "kv789", "tpkd_dict": {"all_tpks": [
-            {"human_name": "Twin Lantern", "machine_name": "twinlantern_ex"}]}}
-        conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) "
-                     "VALUES ('kv789', '2026-07-31T00:00:00', ?)",
-                     (json.dumps(order),))
-        conn.commit()
-        assert keys.report(conn, now=NOW)["missing_keys"] == []
-    finally:
-        conn.close()
-
-
-def test_missing_keys_tolerates_an_order_with_no_keys(tmp_path):
-    # json_each(NULL) yields no rows, so an order without tpkd_dict needs
-    # no guard -- verified against SQLite 3.49.
-    conn = _conn(tmp_path, [("Twin Lantern", "steam", None)])
-    try:
-        conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) "
-                     "VALUES ('abc123', '2026-07-31T00:00:00', '{}')")
-        conn.commit()
-        assert keys.report(conn, now=NOW)["missing_keys"] == []
-    finally:
-        conn.close()
-
-
 def test_the_default_report_omits_hidden_rows_and_says_how_many(tmp_path):
-    rows = [("Amber Hollow", "steam", {"expiry_date": "2026-08-11T00:00:00"}),
-            ("Cinder Vale", "steam", {"expiry_date": "2026-08-12T00:00:00"})]
+    rows = [("Amber Hollow", "steam", {"redemptionExpiryDate": "2026-08-11T00:00:00"}),
+            ("Cinder Vale", "steam", {"redemptionExpiryDate": "2026-08-12T00:00:00"})]
     text = _text(tmp_path, rows, marked=["Cinder Vale"])
     assert "Amber Hollow" in text
     assert "Cinder Vale" not in text
@@ -503,7 +445,7 @@ def test_the_default_report_omits_hidden_rows_and_says_how_many(tmp_path):
 
 
 def test_hidden_lists_the_hidden_rows_with_their_date(tmp_path):
-    rows = [("Amber Hollow", "steam", {"expiry_date": "2026-08-11T00:00:00"}),
+    rows = [("Amber Hollow", "steam", {"redemptionExpiryDate": "2026-08-11T00:00:00"}),
             ("Cinder Vale", "steam", None)]
     text = _text(tmp_path, rows, marked=["Cinder Vale"], hidden=True)
     assert "Cinder Vale" in text
@@ -529,24 +471,6 @@ def test_hidden_reports_the_hides_whose_key_is_gone(tmp_path):
         conn.close()
 
 
-def test_the_report_names_the_products_whose_keys_are_missing(tmp_path):
-    conn = _conn(tmp_path, [("Twin Lantern", "steam", None)])
-    try:
-        order = {"gamekey": "kv789", "tpkd_dict": {"all_tpks": [
-            {"human_name": "Twin Lantern", "machine_name": "twinlantern_ex"},
-            {"human_name": "Twin Lantern", "machine_name": "twinlantern_gog"},
-        ]}}
-        conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) "
-                     "VALUES ('kv789', '2026-07-31T00:00:00', ?)",
-                     (json.dumps(order),))
-        conn.commit()
-        text = keys.format_report(keys.report(conn, now=NOW))
-        assert "Twin Lantern (1)" in text
-        assert "reparse" in text
-    finally:
-        conn.close()
-
-
 def test_a_single_uncheckable_key_reads_as_one_key(tmp_path):
     # "1 keys are" -- the same slip as the bundle preview's "1 items",
     # which no test caught and a browser did. Caught here by reading the
@@ -554,3 +478,105 @@ def test_a_single_uncheckable_key_reads_as_one_key(tmp_path):
     text = _text(tmp_path, [("Verdant Reach", "uplay", None)])
     assert "1 key is for stores with no importer" in text
     assert "1 keys are" not in text
+
+
+def test_the_expiry_falls_back_to_unavailable_after(tmp_path):
+    rows = _rows(tmp_path, [("Cinder Vale", "steam",
+                             {"unavailableAfter": "2026-08-11T00:00:00"})])
+    assert rows[0]["days_left"] == 12
+
+
+def test_the_label_is_the_key_type(tmp_path):
+    rows = _rows(tmp_path, [("Verdant Reach", "uplay", None)])
+    assert rows[0]["key_type_label"] == "uplay"
+
+
+def test_report_rows_carry_no_purchase_date_or_bundle_link(tmp_path):
+    conn = _conn(tmp_path, [("Cinder Vale", "steam", None)])
+    try:
+        built = keys.report(conn, now=NOW)
+    finally:
+        conn.close()
+    assert not {"gamekey", "bundle_url", "purchased_at"} & set(built["rows"][0])
+    assert "missing_keys" not in built
+
+
+def _legacy(tmp_path):
+    """A migrated catalog that has not harvested the library yet."""
+    conn = db.connect(_old_catalog(tmp_path / "catalog.db"))
+    conn.execute("UPDATE external_keys_legacy SET raw=?", (json.dumps({
+        "machine_name": "widgetquest_steam", "expiry_date": "2026-08-11T00:00:00",
+        "redeemed_key_val": "EXMPL-KEY00-TEXT0",
+        "key_type_human_name": "Steam"}),))
+    conn.execute("DELETE FROM hidden_keys")
+    conn.commit()
+    return conn
+
+
+def test_report_reads_legacy_keys_until_the_first_harvest(tmp_path):
+    conn = _legacy(tmp_path)
+    try:
+        row, = keys.report(conn, now=NOW)["rows"]
+    finally:
+        conn.close()
+    assert (row["product"], row["bundle"], row["key_type_label"]) == (
+        "Widget Quest", GAMES, "Steam")
+    assert row["key_id"] == "legacy:key789:widgetquest_steam"
+    assert row["days_left"] == 12 and row["revealed"] is True
+
+
+def test_hide_and_unhide_by_key_id_before_the_first_harvest(tmp_path):
+    conn = _legacy(tmp_path)
+    try:
+        key_id = "legacy:key789:widgetquest_steam"
+        assert keys.hide(conn, key_id, "2026-07-31T00:00:00+00:00") is True
+        assert keys.report(conn, now=NOW)["rows"][0]["hidden_at"] == \
+            "2026-07-31T00:00:00+00:00"
+        keys.unhide(conn, key_id)
+        assert keys.report(conn, now=NOW)["rows"][0]["hidden_at"] is None
+        assert keys.hide(conn, "legacy:key789:nosuchgame", "now") is False
+        assert keys.hide(conn, "ent-widgetquest", "now") is False
+    finally:
+        conn.close()
+
+
+def test_hide_and_unhide_by_key_id_after_it(tmp_path):
+    conn = _conn(tmp_path, [("Cinder Vale", "steam", None)])
+    try:
+        assert keys.hide(conn, "ent-cindervale", "2026-07-31T00:00:00+00:00") is True
+        assert keys.hide(conn, "ent-cindervale", "later") is True
+        assert keys.report(conn, now=NOW)["rows"][0]["hidden_at"] == \
+            "2026-07-31T00:00:00+00:00"
+        keys.unhide(conn, "ent-cindervale")
+        assert keys.report(conn, now=NOW)["rows"][0]["hidden_at"] is None
+        assert keys.hide(conn, "ent-nosuchkey", "now") is False
+        assert keys.hide(conn, "legacy:kv789:cindervale_ex", "now") is False
+    finally:
+        conn.close()
+
+
+def test_unhide_removes_a_hide_whose_key_is_gone(tmp_path):
+    conn = _conn(tmp_path, [("Cinder Vale", "steam", None)], hidden=["Cinder Vale"])
+    try:
+        conn.execute("DELETE FROM external_keys")
+        conn.commit()
+        keys.unhide(conn, "ent-cindervale")
+        assert keys.report(conn, now=NOW)["stale_hides"] == 0
+    finally:
+        conn.close()
+
+
+def test_unmapped_hides_count_as_stale(tmp_path):
+    conn = db.connect(_old_catalog(tmp_path / "catalog.db"))
+    try:
+        entries = [{"id": f"ent-{n}", "contentId": "widgetquest_steam",
+                    "title": "Widget Quest", "subTitle": sub, "type": "steam",
+                    "entitlements": {"keys": [{"id": f"key-{n}", "type": "steam",
+                                               "title": "Widget Quest"}]}}
+                   for n, sub in enumerate((GAMES, "Bundle One"))]
+        result = store.store_library(conn, library.parse_library(entries, frozenset()),
+                                     entries, "2026-11-22T00:00:00")
+        assert result.unmapped_hides == 1
+        assert keys.report(conn, now=NOW)["stale_hides"] == 1
+    finally:
+        conn.close()

@@ -100,8 +100,8 @@ def test_the_uncertain_row_names_what_it_nearly_matched(tmp_path):
 
 
 def test_seeding_keys_twice_does_not_trip_their_primary_keys(tmp_path):
-    # external_keys is keyed on (gamekey, machine_name) and hidden_keys
-    # on the same pair, so both need clearing before a reseed -- and
+    # external_keys and hidden_keys are both keyed on the entitlement
+    # id, so both need clearing before a reseed -- and
     # main() reseeds the same temp file on every run.
     dbp = tmp_path / "demo.db"
     demo_catalog.seed(dbp)

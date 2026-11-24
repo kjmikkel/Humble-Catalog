@@ -2122,20 +2122,17 @@ def test_api_keys_of_an_empty_catalog_is_well_formed(tmp_path):
 
 
 def _keyed_db(tmp_path, hidden=()):
-    """A catalog with one bundle and one steam key, plus any hides."""
+    """A catalog with one steam key, plus hides on any entitlement ids."""
     dbp = tmp_path / "t.db"
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                 "('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789')")
-    conn.execute("INSERT INTO external_keys "
-                 "(gamekey, machine_name, human_name, key_type, raw) "
-                 "VALUES ('kv789', 'cindervale_steam', 'Cinder Vale', "
-                 "'steam', '{}')")
-    for machine in hidden:
+    conn.execute("INSERT INTO external_keys (entitlement_id, machine_name, "
+                 "bundle_name, human_name, key_type, raw) VALUES "
+                 "('ent-cindervale', 'cindervale_steam', "
+                 "'Humble Game Bundle: Key Vault', 'Cinder Vale', 'steam', '{}')")
+    for key_id in hidden:
         conn.execute(
-            "INSERT INTO hidden_keys (gamekey, machine_name, hidden_at) "
-            "VALUES ('kv789', ?, '2026-07-31T00:00:00+00:00')", (machine,))
+            "INSERT INTO hidden_keys (entitlement_id, hidden_at) "
+            "VALUES (?, '2026-07-31T00:00:00+00:00')", (key_id,))
     conn.commit()
     conn.close()
     return dbp
@@ -2144,8 +2141,8 @@ def _keyed_db(tmp_path, hidden=()):
 def _hides(dbp):
     conn = db.connect(dbp)
     try:
-        return [(r["machine_name"], r["hidden_at"]) for r in
-                conn.execute("SELECT machine_name, hidden_at FROM hidden_keys")]
+        return [(r["entitlement_id"], r["hidden_at"]) for r in
+                conn.execute("SELECT entitlement_id, hidden_at FROM hidden_keys")]
     finally:
         conn.close()
 
@@ -2153,11 +2150,10 @@ def _hides(dbp):
 def test_hiding_a_key_records_it(tmp_path):
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/keys/hide", json={
-        "gamekey": "kv789", "machine_name": "cindervale_steam"})
+    resp = client.post("/api/keys/hide", json={"key_id": "ent-cindervale"})
     assert resp.status_code == 200
-    (machine, hidden_at), = _hides(dbp)
-    assert machine == "cindervale_steam"
+    (key_id, hidden_at), = _hides(dbp)
+    assert key_id == "ent-cindervale"
     # Stamped server-side, so a wrong client clock cannot write a wrong date.
     assert hidden_at.startswith("20")
 
@@ -2167,7 +2163,7 @@ def test_hiding_twice_keeps_the_first_timestamp(tmp_path):
     # second decision, so INSERT OR IGNORE rather than OR REPLACE.
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
-    body = {"gamekey": "kv789", "machine_name": "cindervale_steam"}
+    body = {"key_id": "ent-cindervale"}
     client.post("/api/keys/hide", json=body)
     first = _hides(dbp)[0][1]
     client.post("/api/keys/hide", json=body)
@@ -2177,30 +2173,29 @@ def test_hiding_twice_keeps_the_first_timestamp(tmp_path):
 def test_hiding_an_unknown_key_is_rejected(tmp_path):
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/keys/hide", json={
-        "gamekey": "kv789", "machine_name": "no_such_steam"})
+    resp = client.post("/api/keys/hide", json={"key_id": "ent-nosuchkey"})
     assert resp.status_code == 400
     assert _hides(dbp) == []
 
 
-def test_hiding_needs_both_identifiers(tmp_path):
+def test_hiding_needs_a_key_id(tmp_path):
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
     assert client.post("/api/keys/hide", json={}).status_code == 400
-    assert client.post("/api/keys/hide",
-                       json={"gamekey": "kv789"}).status_code == 400
+    assert client.post("/api/keys/hide", json={"key_id": ""}).status_code == 400
+    assert client.post("/api/keys/hide", json={"key_id": 7}).status_code == 400
+    # The old pair is not a key_id any more.
     assert client.post("/api/keys/hide", json={
-        "gamekey": "kv789", "machine_name": ""}).status_code == 400
+        "gamekey": "kv789", "machine_name": "cindervale_steam"}).status_code == 400
 
 
 def test_unhiding_works_on_a_hide_whose_key_is_gone(tmp_path):
     # Deliberately asymmetric with hide. Requiring the key to exist would
     # make exactly the stale hides un-unhideable -- and every hide is
     # stale straight after a reset, which is when they most need removing.
-    dbp = _keyed_db(tmp_path, hidden=["ghost_steam"])
+    dbp = _keyed_db(tmp_path, hidden=["ent-ghost"])
     client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/keys/unhide", json={
-        "gamekey": "kv789", "machine_name": "ghost_steam"})
+    resp = client.post("/api/keys/unhide", json={"key_id": "ent-ghost"})
     assert resp.status_code == 200
     assert _hides(dbp) == []
 
@@ -2208,16 +2203,16 @@ def test_unhiding_works_on_a_hide_whose_key_is_gone(tmp_path):
 def test_unhiding_something_not_hidden_is_a_no_op(tmp_path):
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/keys/unhide", json={
-        "gamekey": "kv789", "machine_name": "never_hidden"})
+    resp = client.post("/api/keys/unhide", json={"key_id": "ent-neverhidden"})
     assert resp.status_code == 200
 
 
 def test_a_hidden_key_reaches_the_api_annotated(tmp_path):
-    dbp = _keyed_db(tmp_path, hidden=["cindervale_steam"])
+    dbp = _keyed_db(tmp_path, hidden=["ent-cindervale"])
     client = create_app(db_path=str(dbp)).test_client()
     rows = client.get("/api/keys").get_json()["rows"]
     assert [r["hidden_at"] for r in rows] == ["2026-07-31T00:00:00+00:00"]
+    assert [r["key_id"] for r in rows] == ["ent-cindervale"]
 
 
 def _seed_editions(dbp):
