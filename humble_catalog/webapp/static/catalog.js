@@ -439,7 +439,7 @@ const EXPORT_COLUMNS = [
   "title", "type", "publisher", "authors", "genre", "series",
   "series_number", "narrator", "illustrator", "my_rating",
   "external_rating", "rating_source", "formats", "bundles",
-  "first_purchased", "status", "edited", "user_tags", "user_comment",
+  "status", "edited", "user_tags", "user_comment",
   "read_status",
 ];
 
@@ -454,7 +454,7 @@ const EXPORT_LABELS = {
   genre: "Genre", series: "Series", series_number: "Number in series",
   narrator: "Narrator", illustrator: "Artist", my_rating: "Mine",
   external_rating: "Rating", rating_source: "Rating source",
-  formats: "Formats", bundles: "Bundle", first_purchased: "First purchased",
+  formats: "Formats", bundles: "Bundle",
   status: "Enrichment", edited: "Edited", user_tags: "My tags",
   user_comment: "Notes", read_status: "Status",
 };
@@ -906,7 +906,7 @@ function renderCards(rows, mark = () => "") {
       <div class="card-meta"><span class="tag">${esc(i.type)}</span> ${esc((i.formats || []).join(", "))}</div>
       <div class="card-meta">${status}${rating}${tags}</div>
       <div class="card-links">${(i.bundles || []).map((b) =>
-        `<a class="card-link" href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.name)}</a>`
+        `<button type="button" class="card-link bundle-filter" data-bundle="${esc(b.name)}" title="Show only ${esc(b.name)}">${esc(b.name)}</button>`
       ).join("")}</div>
     </div>
   </article>`;
@@ -1261,7 +1261,7 @@ function render() {
     ${chipCell("authors")}
     ${chipCell(personField(i))}
     <td>${esc(i.publisher)}</td>
-    <td>${i.bundles.map(b => `<a class="tag tag-link" href="${esc(b.url)}" target="_blank" rel="noopener" title="${esc(b.name)}">${esc(bundleLabel(b.name))}</a>`)
+    <td>${i.bundles.map(bundleTag)
           .join("")}</td>
     <td>${i.external_rating ? `${i.external_rating.toFixed(1)} <small>(${
           i.rating_source})</small>` : ""}</td>
@@ -1279,7 +1279,7 @@ function render() {
     <td>${tagBadges(i.authors)}</td>
     <td>${tagBadges(person(i))}</td>
     <td>${esc(i.publisher)}</td>
-    <td>${i.bundles.map(b => `<a class="tag tag-link" href="${esc(b.url)}" target="_blank" rel="noopener" title="${esc(b.name)}">${esc(bundleLabel(b.name))}</a>`)
+    <td>${i.bundles.map(bundleTag)
           .join("")}</td>
     <td>${i.external_rating ? `${i.external_rating.toFixed(1)} <small>(${
           i.rating_source})</small>` : ""}</td>
@@ -1481,9 +1481,25 @@ async function closeEditor(redraw) {
   document.querySelector(`#catalog tbody .edit[data-id="${id}"]`)?.focus();
 }
 
+// A bundle tag filters the Library by its bundle. Nothing links a library
+// entitlement to an order, so a bundle has no Humble page of its own to
+// open any more.
+function bundleTag(b) {
+  return `<button type="button" class="tag tag-link bundle-filter" data-bundle="${esc(b.name)}" title="${esc(b.name)}">${esc(bundleLabel(b.name))}</button>`;
+}
+
+function filterByBundle(name) {
+  const f = chipFilters.bundle;
+  if (!f.chips.includes(name)) f.chips.push(name);
+  renderFilterChips();
+  render();
+}
+
 document.addEventListener("click", async (ev) => {
   const el = ev.target;
-  if (el.classList.contains("star")) {
+  if (el.classList.contains("bundle-filter")) {
+    filterByBundle(el.dataset.bundle);
+  } else if (el.classList.contains("star")) {
     const id = +el.dataset.id, n = +el.dataset.n;
     const item = items.find(i => i.id === id);
     await applyRating(id, n, item.my_rating === n ? null : n);  // click current to clear

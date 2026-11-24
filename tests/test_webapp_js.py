@@ -509,7 +509,7 @@ def test_a_bundle_cell_starts_at_the_part_that_names_the_bundle():
         "name": "Humble Book Bundle: Example Harbor Tales",
         "url": "https://example.invalid/b2"}]))
     assert ('title="Humble Book Bundle: Example Harbor Tales">'
-            'Example Harbor Tales</a>') in html
+            'Example Harbor Tales</button>') in html
 
 
 def test_bundle_label_drops_only_what_every_bundle_shares():
@@ -2139,7 +2139,7 @@ def test_read_only_rows_have_no_editing_controls():
                    'class="override"', 'data-n="'):
         assert marker not in html, marker
     assert "★★★★" in html                      # the rating, as text
-    assert "downloads?key=k1" in html          # the download link stays
+    assert 'data-bundle="Bundle One"' in html  # the bundle filter stays
     assert "Unread" in html                    # status as text
 
 
@@ -2218,7 +2218,8 @@ def test_cards_carry_the_title_series_and_download_link():
     assert html.count("</article>") == 1
     assert "The Quiet Harbor: A Novel" in html
     assert "Harbor Tales #2" in html
-    assert 'class="card-link" href="https://www.humblebundle.com/downloads?key=k1"' in html
+    assert 'class="card-link bundle-filter" data-bundle="Bundle One"' in html
+    assert "humblebundle.com" not in html
     assert "★★★★" in html and "epub, pdf" in html
 
 
@@ -5034,3 +5035,41 @@ def test_keep_this_one_names_the_item_it_keeps():
     b = _item(id=2, name="Building Widget Services, 2nd Edition", bundles=["B"])
     html = eval_js("app.dupeCard(%s, %s)" % (json.dumps(a), json.dumps(b)))
     assert 'aria-label="Keep this one: Building Widget Services 2e"' in html
+
+
+def test_a_bundle_tag_is_a_filter_button_not_a_link():
+    # Nothing links an entitlement to an order any more, so a bundle has
+    # no page of its own to open; the tag filters the Library instead.
+    html = _rendered(_item(bundles=[{"name": "Bundle One"}]))
+    assert ('<button type="button" class="tag tag-link bundle-filter" '
+            'data-bundle="Bundle One"') in html
+    assert "<a " not in html.split("bundle-filter")[1].split("</td>")[0]
+
+
+def test_a_bundle_tag_filters_the_library_by_that_bundle():
+    one = json.dumps(_item(id=1, bundles=[{"name": "Bundle One"}]))
+    two = json.dumps(_item(id=2, bundles=[{"name": "Bundle Two"}]))
+    got = eval_js(
+        """(() => {
+             app.setItems([%s, %s]);
+             for (const f of Object.values(app.chipFilters)) {
+               f.chips = []; f.text = "";
+             }
+             app.setFlag("");
+             app.filterByBundle("Bundle One");
+             app.filterByBundle("Bundle One");
+             return {chips: app.chipFilters.bundle.chips,
+                     ids: app.visible().map(i => i.id)};
+           })()""" % (one, two))
+    assert got == {"chips": ["Bundle One"], "ids": [1]}
+
+
+def test_a_saved_first_purchased_column_is_ignored():
+    got = eval_js(
+        """(async () => {
+             app.setStored("hc-export-columns",
+                           JSON.stringify(["title", "first_purchased", "bundles"]));
+             app.loadColumnSelection();
+             return app.getExportColumns();
+           })()""")
+    assert got == ["title", "bundles"]

@@ -278,6 +278,11 @@ mark { background: var(--mark-bg); color: var(--mark-fg);
        font-size: .8rem; white-space: nowrap; }
 a.tag-link { color: var(--accent-strong); text-decoration: none; }
 a.tag-link:hover { text-decoration: underline; }
+/* A bundle tag is a filter button that looks like the tag it replaced. */
+button.tag-link, button.card-link { font-family: inherit; cursor: pointer;
+  color: var(--accent-strong); }
+button.card-link { font: inherit; background: none; border: 0; padding: 0; }
+button.tag-link:hover, button.card-link:hover { text-decoration: underline; }
 .ac-wrap { position: relative; }
 /* Fixed, and parented to <body>, so no scroll container's overflow can cut
    a dropdown off; autocomplete.js supplies viewport coordinates. */
