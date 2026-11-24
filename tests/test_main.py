@@ -427,6 +427,15 @@ def test_extract_no_login_reports_an_expired_session_without_a_traceback(
     assert "login" in str(exc.value)
 
 
+def test_main_extract_help_names_the_library(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["humble_catalog", "--help"])
+    with pytest.raises(SystemExit):
+        main()
+    out = capsys.readouterr().out
+    assert "Fetch your library from HumbleBundle" in out
+    assert "owned bundles" not in out
+
+
 def test_serve_no_handoff_turns_the_terminal_commands_off(monkeypatch):
     # What the detached wrappers pass (#98): their console is hidden, so a
     # handed-over reset would wait for input nobody can type.

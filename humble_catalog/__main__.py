@@ -91,9 +91,10 @@ def main():
                "if a harvest is slow, 'harvest --failures' and 'harvest "
                "--runs' say why. README.md has the detail.")
     sub = parser.add_subparsers(dest="command", required=True)
-    p_extract = sub.add_parser("extract", help="Fetch owned bundles from HumbleBundle")
+    p_extract = sub.add_parser("extract", help="Fetch your library from HumbleBundle")
     p_extract.add_argument("--refetch", action="store_true",
-                           help="Re-fetch all bundles, refreshing the cache")
+                           help="Kept for old scripts: every run fetches the "
+                                "whole library now")
     p_extract.add_argument("--no-login", action="store_true",
                            help="Fail if the saved session has expired "
                                 "instead of opening a login window (used by "

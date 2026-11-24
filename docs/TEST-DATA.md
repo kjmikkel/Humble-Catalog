@@ -12,13 +12,13 @@ or fixtures that name books, bundles, or people.
 
 | Name | Used for |
 |---|---|
-| Humble Book Bundle: Test by Example Press | ebook order fixture (`order_book.json`, gamekey `abc123`) |
-| Humble Book Bundle: Samples by Example Press | anonymized capture output (`capture_order_fixture.py`) |
+| Humble Book Bundle: Test by Example Press | ebook bundle example (once the retired order fixture, gamekey `abc123`) |
+| Humble Book Bundle: Samples by Example Press | second book bundle example |
 | The World of Examplia by Example Press | large multi-book bundle example |
 | Humble Audiobook Bundle: Epic Tales 2020 by Example Audio | audiobook classification |
 | Sample Authors and More Audiobooks from Example Press | audiobook bundle without "Bundle" in the name |
 | Humble Comics Bundle: Shadow Hound | comic classification |
-| Humble Mobile Bundle: Indie Games | android order fixture (`order_android.json`, gamekey `apk456`) |
+| Humble Mobile Bundle: Indie Games | android bundle example (once the retired order fixture, gamekey `apk456`) |
 | Humble Game Bundle: Samples | game/music (soundtrack) classification |
 | Sample Studios: TTRPG Audio Compendium | non-"Humble"-prefixed audio bundle |
 | Bundle One | minimal placeholder bundle |

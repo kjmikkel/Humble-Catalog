@@ -14,10 +14,10 @@ moved here when the acquisition path needed them too; `sources.base`
 re-exports every one, so its imports and the settled class that owns
 them are unchanged.
 
-Tolerating a shape is not always the right answer. `parse_order` fails
-loudly on a missing REQUIRED field on purpose - see the note there and
-the matching one in `keys.py` - and these accessors are used there only
-to reach a field safely enough to raise a message that names it.
+Tolerating a shape is not always the right answer. `library.parse_library`
+fails loudly on a missing REQUIRED field on purpose - see the note there -
+and these accessors are used there only to reach a field safely enough
+to raise a message that names its position.
 """
 
 

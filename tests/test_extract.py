@@ -1,33 +1,38 @@
 import json
 import sqlite3
-from pathlib import Path
 from unittest.mock import Mock
-import pytest
-from humble_catalog import db, extract
-from humble_catalog import covers as covers_mod
 
-FIXTURE = Path(__file__).parent / "fixtures" / "order_book.json"
+import pytest
+
+from humble_catalog import covers as covers_mod
+from humble_catalog import db, extract, humble_api, store
+from humble_catalog.humble_api import LibraryFetch, NotLoggedIn
+from humble_catalog.library import MalformedLibrary
+
+KEY_TEXT = "EXMPL-KEY00-TEXT0"
+BOOKS = "Humble Book Bundle: The World of Examplia"
+GAMES = "Humble Game Bundle: Key Vault"
+
 
 @pytest.fixture(autouse=True)
 def _routable(monkeypatch):
-    """Treat the fixture's cover host as publicly routable.
+    """Treat the cover host as publicly routable and skip the politeness sleep.
 
-    The cover downloader now validates its destination, and that check
-    resolves the hostname. Without this the suite would depend on live DNS
-    for the fixture's imgix URL. The guard itself is tested against
-    addresses that need no lookup, in test_outbound.py.
+    The cover downloader validates its destination, and that check
+    resolves the hostname; without this the suite would depend on live
+    DNS. The guard itself is tested in test_outbound.py.
     """
     monkeypatch.setattr("humble_catalog.outbound.publicly_routable",
                         lambda host: True)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
 
 class _Response:
     """A stand-in for a streamed requests response.
 
     The cover downloader reads the body in chunks inside a `with`, so the
-    double has to be a context manager that yields itself and serve
-    iter_content, not merely carry a .content attribute. Written out rather
-    than assembled from a mock: the explicit class says exactly which four
-    things the downloader is entitled to use.
+    double is a context manager serving iter_content, and it reports the
+    final URL, which outbound.get re-checks.
     """
 
     def __init__(self, body, status_code=200,
@@ -35,9 +40,6 @@ class _Response:
         self.body = body
         self.status_code = status_code
         self.headers = {}
-        # outbound.get re-checks the scheme of the URL the response reports,
-        # because a server can answer 200 while naming a different final
-        # URL. A mock would have invented this attribute silently.
         self.url = url
 
     def __enter__(self):
@@ -51,178 +53,266 @@ class _Response:
             yield self.body[i:i + n]
 
 
-def _response(body, status_code=200):
-    return _Response(body, status_code)
+def _http(body=b"\xff\xd8fakejpg"):
+    http = Mock()
+    http.get.return_value = _Response(body)
+    return http
 
 
-def _client(raw, cover_body=b"\xff\xd8fakejpg"):
-    client = Mock()
-    client.list_order_keys.return_value = [raw["gamekey"]]
-    client.get_order.return_value = raw
-    client.http.get.return_value = _response(cover_body)
-    return client
-
-def test_extract_stores_and_downloads_covers(tmp_path, monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    raw = json.loads(FIXTURE.read_text())
-    dbp, covers_dir = tmp_path / "t.db", tmp_path / "covers"
-    extract.run(db_path=dbp, covers_dir=covers_dir, client=_client(raw))
-    conn = db.connect(dbp)
-    assert conn.execute("SELECT COUNT(*) c FROM raw_orders").fetchone()["c"] == 1
-    item = conn.execute("SELECT * FROM items").fetchone()
-    fname = covers_mod.cover_filename(item["machine_name"])
-    assert item["cover_path"] == f"covers/{fname}"
-    assert (covers_dir / fname).read_bytes().startswith(b"\xff\xd8")
+def _download(content_id, title, sub_title=BOOKS):
+    return {"id": f"ent-{content_id}-{sub_title}", "contentId": content_id,
+            "title": title, "subTitle": sub_title, "type": "download_drm_free",
+            "entitlements": {"keys": [], "downloads": []}}
 
 
-def test_extract_relinks_existing_cover_without_downloading(tmp_path, monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    raw = json.loads(FIXTURE.read_text())
-    dbp, covers_dir = tmp_path / "t.db", tmp_path / "covers"
-    covers_dir.mkdir()
-    fname = covers_mod.cover_filename("allsystemsred_ebook")
-    (covers_dir / fname).write_bytes(b"\xff\xd8already")
-    client = _client(raw)
-    extract.run(db_path=dbp, covers_dir=covers_dir, client=client)
-    assert client.http.get.call_count == 0   # file on disk -> no download
-    conn = db.connect(dbp)
-    assert conn.execute("SELECT cover_path FROM items").fetchone()["cover_path"] \
-        == f"covers/{fname}"
+def _keyed(keys=None, content_id="widgetquest_steam"):
+    if keys is None:
+        keys = [{"id": "key-ent-1", "title": "Widget Quest", "type": "steam",
+                 "gameKey": "key789", "redemptionData": {"keyFormatted": KEY_TEXT}}]
+    return {"id": f"ent-{content_id}", "contentId": content_id,
+            "title": "Widget Quest", "subTitle": GAMES, "type": "steam",
+            "entitlements": {"keys": keys, "downloads": []}}
 
-def test_cover_download_reports_progress(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    raw = json.loads(FIXTURE.read_text())
+
+LIBRARY = [_download("saltandsextant_examplepress", "Salt and Sextant"), _keyed()]
+
+
+def _fetcher(entries=LIBRARY, total=None):
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return LibraryFetch(entitlements=[json.loads(json.dumps(e)) for e in entries],
+                            total_docs=len(entries) if total is None else total)
+    fetch.calls = calls
+    return fetch
+
+
+def _run(tmp_path, fetch=None, **kw):
+    kw.setdefault("_http", _http())
     extract.run(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers",
-                client=_client(raw))
-    out = capsys.readouterr().out
-    assert "Cover 1/1: All Systems Red" in out
-
-def test_extract_skips_cached_orders(tmp_path, monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    raw = json.loads(FIXTURE.read_text())
-    dbp = tmp_path / "t.db"
-    client = _client(raw)
-    extract.run(db_path=dbp, covers_dir=tmp_path / "c", client=client)
-    extract.run(db_path=dbp, covers_dir=tmp_path / "c", client=client)
-    assert client.get_order.call_count == 1  # second run: nothing new
-
-def test_reparse_reclassifies_from_cache(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    raw = json.loads(FIXTURE.read_text())
-    dbp = tmp_path / "t.db"
-    extract.run(db_path=dbp, covers_dir=tmp_path / "c", client=_client(raw))
-    conn = db.connect(dbp)
-    conn.execute("UPDATE items SET type='audiobook' WHERE type_overridden=0")
-    conn.commit()
-    conn.close()
-    extract.reparse(db_path=dbp)  # local only: no client involved
-    out = capsys.readouterr().out
-    assert "Bundle 1/1:" in out
-    conn = db.connect(dbp)
-    assert conn.execute("SELECT type FROM items").fetchone()["type"] == "ebook"
-
-def test_extract_refetch_refreshes_cached_orders(tmp_path, monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    raw = json.loads(FIXTURE.read_text())
-    dbp = tmp_path / "t.db"
-    client = _client(raw)
-    extract.run(db_path=dbp, covers_dir=tmp_path / "c", client=client)
-    extract.run(db_path=dbp, covers_dir=tmp_path / "c", client=client, refetch=True)
-    assert client.get_order.call_count == 2  # refetch ignores the cache
-
-ANDROID_FIXTURE = Path(__file__).parent / "fixtures" / "order_android.json"
-
-def test_extract_backfills_apk_items_from_cached_orders(tmp_path, monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    raw = json.loads(ANDROID_FIXTURE.read_text())
-    dbp = tmp_path / "t.db"
-    # Simulate a cache written before the android gate: the raw order is
-    # stored but its APK item never made it into the items table.
-    conn = db.connect(dbp)
-    conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) VALUES (?,?,?)",
-                 (raw["gamekey"], "2021-01-01T00:00:00", ANDROID_FIXTURE.read_text()))
-    conn.commit()
-    conn.close()
-    client = _client(raw)
-    extract.run(db_path=dbp, covers_dir=tmp_path / "c", client=client)
-    assert client.get_order.call_count == 0  # cached: backfill is local-only
-    conn = db.connect(dbp)
-    item = conn.execute("SELECT * FROM items").fetchone()
-    assert item is not None and item["type"] == "android"
-    conn.close()
-    extract.run(db_path=dbp, covers_dir=tmp_path / "c", client=client)  # idempotent
-    conn = db.connect(dbp)
-    assert conn.execute("SELECT COUNT(*) c FROM items").fetchone()["c"] == 1
-    assert conn.execute("SELECT COUNT(*) c FROM downloads").fetchone()["c"] == 1
-
-def test_an_oversized_cover_is_refused_and_nothing_is_written(tmp_path, monkeypatch):
-    """A cover past the cap must leave no file.
-
-    Truncating instead would put half a JPEG on disk under the name a real
-    cover would have, and relink would then treat it as already fetched.
-    """
-    monkeypatch.setattr("time.sleep", lambda s: None)
-    raw = json.loads(FIXTURE.read_text())
-    dbp, covers_dir = tmp_path / "t.db", tmp_path / "covers"
-    oversized = b"\xff\xd8" + b"\x00" * extract.MAX_COVER_BYTES
-    extract.run(db_path=dbp, covers_dir=covers_dir,
-                client=_client(raw, cover_body=oversized))
-    conn = db.connect(dbp)
-    assert conn.execute("SELECT cover_path FROM items").fetchone()["cover_path"] is None
-    assert list(covers_dir.iterdir()) == []
-
-# --- the connection is closed on the exception path (E2) -------------
-# The failure this guards against needs an exception raised while a write
-# is still UNCOMMITTED: a client that fails before touching the database
-# leaves no transaction open and so never reproduced it. A malformed
-# order reaching store_order is the real case.
-
-class _TwoOrderClient:
-    """Explicit double: one order that parses, one that does not."""
-
-    GOOD = {"gamekey": "good1", "product": {"human_name": "Bundle One"},
-            "subproducts": []}
-    BAD = {"gamekey": "bad1", "product": "not-an-object"}
-
-    def __init__(self, keys):
-        self.http = None
-        self.orders = {"good1": self.GOOD, "bad1": self.BAD}
-        self.keys = keys
-
-    def list_order_keys(self):
-        return list(self.keys)
-
-    def get_order(self, key):
-        return self.orders[key]
+                fetch=fetch or _fetcher(), **kw)
 
 
-def test_a_second_run_succeeds_after_one_raised_mid_write(tmp_path):
-    db_path = tmp_path / "catalog.db"
-    with pytest.raises(Exception):
-        extract.run(db_path=db_path, covers_dir=tmp_path / "c1",
-                    client=_TwoOrderClient(["good1", "bad1"]))
-    # Without the try/finally this raises OperationalError: database is
-    # locked on Windows, because the failed run still holds the handle.
-    extract.run(db_path=db_path, covers_dir=tmp_path / "c2",
-                client=_TwoOrderClient(["good1"]))
-    conn = db.connect(db_path)
+def _count(tmp_path, table):
+    conn = db.connect(tmp_path / "t.db")
     try:
-        cached = [r["gamekey"] for r in conn.execute(
-            "SELECT gamekey FROM raw_orders ORDER BY gamekey")]
+        return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     finally:
         conn.close()
-    # The order that parsed is kept; the one that raised is rolled back by
-    # the close, which is what should happen to a write whose order could
-    # not be parsed.
-    assert cached == ["good1"]
 
 
-def test_reparse_closes_its_connection_when_it_raises(tmp_path, monkeypatch):
-    # Asserting the CLOSE directly, not "a second open still works".
-    # reparse's failure path holds no pending write, so nothing locks the
-    # file and the weaker assertion passed against the unfixed code - it
-    # could not fail on the defect it was written for.
-    db_path = tmp_path / "catalog.db"
+def test_extract_stores_a_fetched_library(tmp_path, capsys):
+    _run(tmp_path)
+    assert _count(tmp_path, "items") == 1
+    assert _count(tmp_path, "external_keys") == 1
+    assert _count(tmp_path, "raw_library") == 2
+    assert ("Fetched 2 library entries: 1 new items, 1 keys. Left out: none. "
+            "Covers downloaded: 0.") in capsys.readouterr().out
+
+
+def test_extract_writes_nothing_when_the_set_is_incomplete(tmp_path):
+    with pytest.raises(MalformedLibrary, match="reported 3 library entries but 2"):
+        _run(tmp_path, fetch=_fetcher(total=3))
+    assert _count(tmp_path, "items") == 0
+    assert _count(tmp_path, "raw_library") == 0
+
+
+def test_extract_writes_nothing_when_a_later_page_fails(tmp_path):
+    def fetch():
+        raise NotLoggedIn("library page 3 -> 401")
+    with pytest.raises(NotLoggedIn):
+        _run(tmp_path, fetch=fetch, allow_login=False)
+    assert _count(tmp_path, "items") == 0
+    assert _count(tmp_path, "raw_library") == 0
+
+
+def test_extract_logs_in_once_then_retries(tmp_path, monkeypatch):
+    logins = []
+    monkeypatch.setattr(humble_api, "manual_login", lambda *a, **k: logins.append(1))
+    good = _fetcher()
+    answers = [NotLoggedIn("expired"), None]
+
+    def fetch():
+        answer = answers.pop(0)
+        if answer:
+            raise answer
+        return good()
+    _run(tmp_path, fetch=fetch)
+    assert logins == [1]
+    assert _count(tmp_path, "items") == 1
+
+
+def test_extract_gives_up_when_the_login_did_not_take(tmp_path, monkeypatch):
+    logins = []
+    monkeypatch.setattr(humble_api, "manual_login", lambda *a, **k: logins.append(1))
+
+    def fetch():
+        raise NotLoggedIn("expired")
+    with pytest.raises(NotLoggedIn):
+        _run(tmp_path, fetch=fetch)
+    assert logins == [1]
+
+
+def test_extract_with_allow_login_false_raises_not_logged_in(tmp_path, monkeypatch):
+    logins = []
+    monkeypatch.setattr(humble_api, "manual_login", lambda *a, **k: logins.append(1))
+
+    def fetch():
+        raise NotLoggedIn("expired")
+    with pytest.raises(NotLoggedIn):
+        _run(tmp_path, fetch=fetch, allow_login=False)
+    assert logins == []
+
+
+def test_extract_fetches_through_the_library_page_by_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(humble_api, "fetch_library", _fetcher())
+    _run(tmp_path, fetch=None)
+    assert _count(tmp_path, "items") == 1
+
+
+def test_the_summary_counts_left_out_entries_by_type_without_names(tmp_path, capsys):
+    entries = LIBRARY + [
+        _download("hollowcrypt_examplegames", "The Hollow Crypt",
+                  sub_title="Humble Game Bundle: Samples"),
+        _keyed(keys=[], content_id="amberhollow_steam")]
+    _run(tmp_path, fetch=_fetcher(entries))
+    out = capsys.readouterr().out
+    assert "Left out: download_drm_free 1, steam 1." in out
+    assert "Hollow Crypt" not in out and "Samples" not in out
+
+
+def test_progress_output_never_holds_key_text(tmp_path, capsys):
+    _run(tmp_path)
+    extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
+    out, err = capsys.readouterr()
+    assert KEY_TEXT not in out and KEY_TEXT not in err
+
+
+def test_unmatched_hides_are_reported(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(store, "store_library",
+                        lambda *a, **k: store.StoreResult(new_items=0, keys=0,
+                                                          unmapped_hides=2))
+    _run(tmp_path)
+    assert ("2 hidden keys could not be matched; see the Keys tab."
+            in capsys.readouterr().out)
+
+
+def _wipe_items(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    for table in ("item_bundles", "downloads", "enrichment", "items",
+                  "external_keys", "hidden_keys"):
+        conn.execute(f"DELETE FROM {table}")
+    conn.commit()
+    conn.close()
+
+
+def test_reparse_rebuilds_from_raw_library_without_network(tmp_path, monkeypatch):
+    _run(tmp_path)
+    _wipe_items(tmp_path)
+
+    def no_network(*a, **k):
+        raise AssertionError("reparse went to the network")
+    monkeypatch.setattr(humble_api, "fetch_library", no_network)
+    extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
+    assert _count(tmp_path, "items") == 1
+    assert _count(tmp_path, "external_keys") == 1
+
+
+def test_reparse_keeps_a_revealed_key_revealed(tmp_path):
+    _run(tmp_path)
+    extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
+    conn = db.connect(tmp_path / "t.db")
+    raw = json.loads(conn.execute("SELECT raw FROM external_keys").fetchone()[0])
+    conn.close()
+    assert raw["revealed"] is True
+
+
+def test_a_rebuild_keeps_books_known_only_to_the_owners_data(tmp_path):
+    # After a reset the items and merges tables are empty. A book whose
+    # bundle and title carry no hint is still known through the owner's
+    # ratings (user_item_data) or the old order cache (raw_orders), and a
+    # rebuild that forgot them would silently drop it.
+    plain = [_download("tidewright_examplepress", "Tidewright", sub_title="Bundle One"),
+             _download("lanternfall_examplepress", "Lanternfall", sub_title="Bundle One")]
+    conn = db.connect(tmp_path / "t.db")
+    conn.execute("INSERT INTO user_item_data (machine_name, my_rating) "
+                 "VALUES ('tidewright_examplepress', 4)")
+    conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) VALUES "
+                 "('key789', '2026-01-01T00:00:00', ?)", (json.dumps({
+                     "subproducts": [{"machine_name": "lanternfall_examplepress",
+                                      "downloads": [{"platform": "ebook"}]},
+                                     {"machine_name": "hollowcrypt_examplegames",
+                                      "downloads": [{"platform": "windows"}]}]}),))
+    conn.commit()
+    conn.close()
+    _run(tmp_path, fetch=_fetcher(plain))
+    conn = db.connect(tmp_path / "t.db")
+    names = sorted(r[0] for r in conn.execute("SELECT machine_name FROM items"))
+    conn.close()
+    assert names == ["lanternfall_examplepress", "tidewright_examplepress"]
+
+
+# --- covers: only items that still carry a cover_url from the old API ---
+
+def _with_cover_url(tmp_path):
+    _run(tmp_path)
+    conn = db.connect(tmp_path / "t.db")
+    conn.execute("UPDATE items SET cover_url='https://hb.imgix.net/cover.jpg'")
+    conn.commit()
+    conn.close()
+
+
+def test_extract_downloads_a_cover_for_an_item_with_a_cover_url(tmp_path, capsys):
+    _with_cover_url(tmp_path)
+    _run(tmp_path)
+    conn = db.connect(tmp_path / "t.db")
+    item = conn.execute("SELECT * FROM items").fetchone()
+    conn.close()
+    fname = covers_mod.cover_filename(item["machine_name"])
+    assert item["cover_path"] == f"covers/{fname}"
+    assert (tmp_path / "covers" / fname).read_bytes().startswith(b"\xff\xd8")
+    assert "Cover 1/1: Salt and Sextant" in capsys.readouterr().out
+
+
+def test_extract_relinks_an_existing_cover_without_downloading(tmp_path):
+    _with_cover_url(tmp_path)
+    fname = covers_mod.cover_filename("saltandsextant_examplepress")
+    (tmp_path / "covers" / fname).write_bytes(b"\xff\xd8already")
+    http = _http()
+    _run(tmp_path, _http=http)
+    assert http.get.call_count == 0
+
+
+def test_an_oversized_cover_is_refused_and_nothing_is_written(tmp_path):
+    # Truncating would leave half a JPEG under a real cover's name, which
+    # relink would then treat as already fetched.
+    _with_cover_url(tmp_path)
+    _run(tmp_path, _http=_http(b"\xff\xd8" + b"\x00" * extract.MAX_COVER_BYTES))
+    conn = db.connect(tmp_path / "t.db")
+    assert conn.execute("SELECT cover_path FROM items").fetchone()[0] is None
+    conn.close()
+    assert list((tmp_path / "covers").iterdir()) == []
+
+
+# --- the connection is closed on the exception path (E2) -------------
+
+def test_a_second_run_succeeds_after_one_raised_mid_write(tmp_path, monkeypatch):
+    real = store._swap_hides
+
+    def boom(conn, keys=()):
+        real(conn, keys)
+        raise RuntimeError("disk on fire")
+    monkeypatch.setattr(store, "_swap_hides", boom)
+    with pytest.raises(RuntimeError):
+        _run(tmp_path)
+    monkeypatch.setattr(store, "_swap_hides", real)
+    # Without the try/finally this raises "database is locked" on Windows.
+    _run(tmp_path)
+    assert _count(tmp_path, "items") == 1
+
+
+def _recording_connect(monkeypatch):
     opened = []
     real_connect = db.connect
 
@@ -230,47 +320,25 @@ def test_reparse_closes_its_connection_when_it_raises(tmp_path, monkeypatch):
         conn = real_connect(path, *a, **kw)
         opened.append(conn)
         return conn
-
     monkeypatch.setattr("humble_catalog.db.connect", recording_connect)
+    return opened
+
+
+def test_reparse_closes_its_connection_when_it_raises(tmp_path, monkeypatch):
+    opened = _recording_connect(monkeypatch)
     monkeypatch.setattr("humble_catalog.covers.relink",
                         Mock(side_effect=RuntimeError("probe: relink failed")))
     with pytest.raises(RuntimeError):
-        extract.reparse(db_path=db_path, covers_dir=tmp_path / "covers")
+        extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
     assert len(opened) == 1
     with pytest.raises(sqlite3.ProgrammingError):
         opened[0].execute("SELECT 1")
 
 
 def test_run_closes_its_connection_when_it_raises(tmp_path, monkeypatch):
-    db_path = tmp_path / "catalog.db"
-    opened = []
-    real_connect = db.connect
-
-    def recording_connect(path, *a, **kw):
-        conn = real_connect(path, *a, **kw)
-        opened.append(conn)
-        return conn
-
-    monkeypatch.setattr("humble_catalog.db.connect", recording_connect)
-    with pytest.raises(Exception):
-        extract.run(db_path=db_path, covers_dir=tmp_path / "c",
-                    client=_TwoOrderClient(["good1", "bad1"]))
+    opened = _recording_connect(monkeypatch)
+    with pytest.raises(MalformedLibrary):
+        _run(tmp_path, fetch=_fetcher(total=5))
     assert len(opened) == 1
     with pytest.raises(sqlite3.ProgrammingError):
         opened[0].execute("SELECT 1")
-
-
-def test_run_propagates_no_login(monkeypatch, tmp_path):
-    from humble_catalog import humble_api
-
-    monkeypatch.chdir(tmp_path)
-    seen = {}
-
-    def fake_ensure_login(profile_dir=".playwright-profile", allow_login=True):
-        seen["allow_login"] = allow_login
-        raise humble_api.NotLoggedIn("expired")
-
-    monkeypatch.setattr(humble_api, "ensure_login", fake_ensure_login)
-    with pytest.raises(humble_api.NotLoggedIn):
-        extract.run(allow_login=False)
-    assert seen["allow_login"] is False

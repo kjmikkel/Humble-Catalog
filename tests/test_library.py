@@ -180,3 +180,11 @@ def test_strip_entitlement_drops_key_text_wherever_it_moved():
     entry = _keyed(keys=[])
     entry["somewhereElse"] = {"keyFormatted": KEY_TEXT}
     assert KEY_TEXT not in json.dumps(library.strip_entitlement(entry))
+
+
+def test_stripping_a_stripped_key_keeps_revealed():
+    # reparse feeds the cached, already-stripped keys back through the
+    # parser; their key text is gone, so `revealed` has to survive itself.
+    once = library.strip_key_text(_key(revealed=True))
+    assert library.strip_key_text(once)["revealed"] is True
+    assert library.strip_key_text(library.strip_key_text(_key()))["revealed"] is False

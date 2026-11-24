@@ -88,8 +88,11 @@ def strip_key_text(key):
     """
     stripped = copy.deepcopy(shapes.as_mapping(key))
     redemption = shapes.as_mapping(stripped.get("redemptionData"))
+    # An already-stripped key (reparse reads the cache) has no key text
+    # left; its recorded `revealed` is then the only evidence.
     revealed = bool(shapes.as_text(redemption.get("keyFormatted"))
-                    or shapes.as_text(stripped.get("redeemedAt")))
+                    or shapes.as_text(stripped.get("redeemedAt"))
+                    or stripped.get("revealed") is True)
     _drop_key_text(stripped)
     stripped["revealed"] = revealed
     return stripped
