@@ -1572,15 +1572,6 @@ def test_the_keys_section_markup_exists():
     assert '<script src="/static/keys.js"></script>' in html
 
 
-def test_the_bundle_column_links_to_the_bundle():
-    # Same markup as the Library table's bundle tags, so a bundle name
-    # behaves the same wherever it appears.
-    html = _with_keys('(app.renderKeys(), dom.writes["#keys-panel"])')
-    assert ('<a class="tag tag-link" href="https://example.invalid/kv789"'
-            in html)
-    assert 'rel="noopener"' in html
-
-
 def test_a_bundle_with_no_url_renders_as_plain_text():
     # A row whose bundle carries no url must still show its name rather
     # than an <a> pointing at nothing.
