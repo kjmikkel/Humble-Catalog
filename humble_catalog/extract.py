@@ -6,6 +6,7 @@ from pathlib import Path
 import requests
 
 from humble_catalog import covers, db, humble_api, library, outbound, store
+from humble_catalog.classify import classify
 from humble_catalog.progress import Progress
 from humble_catalog.shapes import as_list, as_mapping, as_text
 
@@ -34,9 +35,12 @@ def run(db_path="catalog.db", covers_dir="covers", fetch=None, refetch=False,
         fetched = _fetch(fetch or humble_api.fetch_library, allow_login)
         entitlements = fetched.entitlements
         library.check_complete(entitlements, fetched.total_docs)
-        parsed = library.parse_library(entitlements, _known(conn))
+        details = _order_details(conn)
+        parsed = library.parse_library(entitlements, _known(conn, details))
+        _refuse_an_emptied_catalog(conn, entitlements, parsed)
         result = store.store_library(conn, parsed, entitlements,
-                                     datetime.now(timezone.utc).isoformat())
+                                     datetime.now(timezone.utc).isoformat(),
+                                     details=details)
         http = _http if _http is not None else _cover_session()
         downloaded = _download_covers(conn, http, covers_dir)
         print(f"Fetched {len(entitlements)} library entries: {result.new_items} "
@@ -47,6 +51,26 @@ def run(db_path="catalog.db", covers_dir="covers", fetch=None, refetch=False,
                   "see the Keys tab.")
     finally:
         conn.close()
+
+
+def _refuse_an_emptied_catalog(conn, entitlements, parsed):
+    """Stop a harvest that would empty a catalog that is not empty.
+
+    A failed answer can arrive complete by its own count (0 of 0), and a
+    renamed field can drop every key; either would otherwise be stored as
+    the truth, wiping the Keys tab.
+    """
+    has_items = conn.execute("SELECT 1 FROM items LIMIT 1").fetchone()
+    has_keys = conn.execute(
+        f"SELECT 1 FROM {db.keys_table(conn)} LIMIT 1").fetchone()
+    if has_items and not entitlements:
+        raise library.MalformedLibrary(
+            "Humble returned no library entries but the catalog has items; "
+            "nothing was written")
+    if has_keys and not parsed.keys:
+        raise library.MalformedLibrary(
+            "Humble's library held no keys but the catalog has keys; "
+            "Humble may have changed the page; nothing was written")
 
 
 def _fetch(fetch, allow_login):
@@ -71,7 +95,47 @@ def _left_out_summary(left_out):
     return ", ".join(f"{kind} {n}" for kind, n in sorted(left_out.items()))
 
 
-def _known(conn):
+def _order_details(conn):
+    """What the old order cache knew about each book, audio and app item.
+
+    machine_name -> {type, formats, publisher, cover_url}, read the way the
+    retired order parser read it. raw_orders survives a `reset`, and the
+    library list carries none of this, so it is what a rebuilt item gets.
+    """
+    seen = {}
+    for (raw,) in conn.execute("SELECT json FROM raw_orders ORDER BY gamekey"):
+        try:
+            order = as_mapping(json.loads(raw))
+        except ValueError:
+            continue
+        bundle = as_text(as_mapping(order.get("product")).get("human_name")) or ""
+        for sub in as_list(order.get("subproducts")):
+            sub = as_mapping(sub)
+            name = as_text(sub.get("machine_name"))
+            platforms, formats = set(), set()
+            for dl in as_list(sub.get("downloads")):
+                dl = as_mapping(dl)
+                platforms.add(as_text(dl.get("platform")) or "")
+                for struct in as_list(dl.get("download_struct")):
+                    fmt = as_text(as_mapping(struct).get("name"))
+                    if fmt:
+                        formats.add(fmt.lower())
+            if not name or not platforms & _ITEM_PLATFORMS:
+                continue
+            entry = seen.setdefault(name, {
+                "bundle": bundle, "title": as_text(sub.get("human_name")) or "",
+                "platforms": set(), "formats": set(),
+                "publisher": as_text(as_mapping(sub.get("payee")).get("human_name")),
+                "cover_url": as_text(sub.get("icon"))})
+            entry["platforms"] |= platforms
+            entry["formats"] |= formats
+    return {name: {"type": classify(e["bundle"], e["platforms"], e["formats"], e["title"]),
+                   "formats": ",".join(sorted(e["formats"])),
+                   "publisher": e["publisher"], "cover_url": e["cover_url"]}
+            for name, e in seen.items()}
+
+
+def _known(conn, details=None):
     """Every machine_name the catalog already accounts for as an item.
 
     Items and merges first. After a `reset` both are empty, so the owner's
@@ -83,18 +147,7 @@ def _known(conn):
         "SELECT machine_name FROM items "
         "UNION SELECT dropped_machine_name FROM merges "
         "UNION SELECT machine_name FROM user_item_data")}
-    for (raw,) in conn.execute("SELECT json FROM raw_orders"):
-        try:
-            order = json.loads(raw)
-        except ValueError:
-            continue
-        for sub in as_list(as_mapping(order).get("subproducts")):
-            sub = as_mapping(sub)
-            name = as_text(sub.get("machine_name"))
-            platforms = {as_text(as_mapping(d).get("platform"))
-                         for d in as_list(sub.get("downloads"))}
-            if name and platforms & _ITEM_PLATFORMS:
-                known.add(name)
+    known |= set(_order_details(conn) if details is None else details)
     return frozenset(known)
 
 
@@ -123,9 +176,10 @@ def _reparse_cached(conn):
         "SELECT json FROM raw_library ORDER BY entitlement_id")]
     if not entitlements:
         return  # fresh database: nothing cached, keep first-run output clean
-    parsed = library.parse_library(entitlements, _known(conn))
+    details = _order_details(conn)
+    parsed = library.parse_library(entitlements, _known(conn, details))
     store.store_library(conn, parsed, entitlements,
-                        datetime.now(timezone.utc).isoformat())
+                        datetime.now(timezone.utc).isoformat(), details=details)
     print(f"Re-parsed {len(entitlements)} cached library entries.")
 
 

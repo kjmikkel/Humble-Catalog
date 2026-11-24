@@ -476,3 +476,93 @@ def test_the_debug_port_listens_on_loopback_only(monkeypatch):
     monkeypatch.setattr(humble_api, "_keep_sign_in", lambda port, proc: None)
     humble_api.manual_login("profile")
     assert "--remote-debugging-address=127.0.0.1" in launched[0]
+
+
+def test_a_page_that_does_not_report_success_is_refused():
+    # Final review: an empty or failed answer must not pass as a library.
+    bad = _answer([])
+    bad["text"] = bad["text"].replace('"success": true', '"success": false')
+    with pytest.raises(MalformedLibrary, match="did not report success"):
+        _fetch(FakePage([bad]))
+
+
+def test_the_replay_clears_any_filter_the_page_was_showing():
+    # Final review: the harvest window is visible and the Library may
+    # remember a search or "hide revealed"; replaying that would store a
+    # filtered view as the whole library. Neutral values measured 2026-11-24.
+    filtered = [("_1_query", "harbor"), ("_1_sort", "alphabetical"),
+                ("_1_cursor", "5"), ("_1_page", "1"), ("_1_limit", "5"),
+                ("_1_hideRevealed", "true"), ("_1_hideExpired", "true"),
+                ("_1_dateExpires", "2026-12-01"), ("0", '["$K1"]')]
+    page = FakePage([_answer([1, 2], total_pages=1)],
+                    requests=[FakeRequest(body=_form(filtered))])
+    _fetch(page)
+    sent = dict(page.args[0]["fields"])
+    assert (sent["_1_query"], sent["_1_sort"], sent["_1_hideRevealed"],
+            sent["_1_hideExpired"], sent["_1_dateExpires"]) == (
+        "", "mostRecent", "false", "false", "")
+    assert sent["0"] == '["$K1"]' and sent["_1_cursor"] == "5"
+
+
+class _Cdp:
+    def __init__(self, fail_send):
+        self.fail_send = fail_send
+
+    def send(self, method):
+        assert method == "Browser.close"
+        if self.fail_send:
+            raise ConnectionError("connection closed while Chromium shut down")
+
+
+class _Browser:
+    def __init__(self, fail_send):
+        self.contexts = [object()]
+        self.cdp = _Cdp(fail_send)
+
+    def new_browser_cdp_session(self):
+        return self.cdp
+
+
+class _Cdped:
+    def __init__(self, browser):
+        self.chromium = self
+        self.browser = browser
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def connect_over_cdp(self, url):
+        return self.browser
+
+
+class _Closing:
+    """A window that exits once asked to close."""
+    def __init__(self):
+        self.terminated = False
+        self.waited = None
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        self.waited = timeout
+        return 0
+
+    def terminate(self):
+        self.terminated = True
+
+
+def test_a_kept_sign_in_survives_the_connection_dropping_on_close(monkeypatch):
+    # Final review: the protocol connection may drop as Chromium shuts
+    # down; that must not turn into a hard kill before cookies are written.
+    import playwright.sync_api
+    monkeypatch.setattr(playwright.sync_api, "sync_playwright",
+                        lambda: _Cdped(_Browser(fail_send=True)))
+    monkeypatch.setattr(humble_api, "_wait_and_keep", lambda ctx, proc: True)
+    proc = _Closing()
+    humble_api._keep_sign_in(4321, proc)
+    assert not proc.terminated
+    assert proc.waited == 15

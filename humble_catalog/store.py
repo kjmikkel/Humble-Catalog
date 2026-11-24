@@ -27,8 +27,12 @@ class StoreResult:
     unmapped_hides: int
 
 
-def _store_item(conn, item):
-    """Write one LibraryItem; returns 1 if it inserted a new item."""
+def _store_item(conn, item, old=None):
+    """Write one LibraryItem; returns 1 if it inserted a new item.
+
+    `old` is what the retired order cache knew about it (see
+    extract._order_details); used only when the item is (re)created.
+    """
     tomb = conn.execute("SELECT kept_item_id FROM merges WHERE dropped_machine_name=?",
                         (item.machine_name,)).fetchone()
     row = conn.execute("SELECT id FROM items WHERE machine_name=?",
@@ -40,9 +44,14 @@ def _store_item(conn, item):
         item_id = row["id"]
     else:
         new = 1
+        old = old or {}
+        # A rebuild after `reset` recreates items the old order data had
+        # classified; its type, publisher and cover beat a guess from names.
         item_id = conn.execute(
-            "INSERT INTO items (machine_name, name, type) VALUES (?,?,?)",
-            (item.machine_name, item.name, item.type)).lastrowid
+            "INSERT INTO items (machine_name, name, type, publisher, cover_url) "
+            "VALUES (?,?,?,?,?)",
+            (item.machine_name, item.name, old.get("type") or item.type,
+             old.get("publisher"), old.get("cover_url"))).lastrowid
         conn.execute("INSERT INTO enrichment (item_id) VALUES (?)", (item_id,))
         # Only on re-creation (a rebuild after reset): a live item takes the
         # branch above, so a stale snapshot never overwrites a live edit.
@@ -61,7 +70,8 @@ def _store_item(conn, item):
             (item_id,)).fetchone():
         # Formats empty: the library does not say which a book comes in.
         conn.execute("INSERT INTO downloads (item_id, kind, url, formats) "
-                     "VALUES (?, 'humble', ?, '')", (item_id, db.LIBRARY_URL))
+                     "VALUES (?, 'humble', ?, ?)",
+                     (item_id, db.LIBRARY_URL, (old or {}).get("formats", "")))
     for name in item.bundles:
         conn.execute("INSERT OR IGNORE INTO bundles (name) VALUES (?)", (name,))
         conn.execute("INSERT OR IGNORE INTO item_bundles (item_id, bundle_name) "
@@ -116,7 +126,7 @@ def _swap_hides(conn, keys=()):
     return unmapped
 
 
-def store_library(conn, parsed, entitlements, fetched_at):
+def store_library(conn, parsed, entitlements, fetched_at, details=None):
     """Write a parsed library and its raw entitlements, in one transaction.
 
     `parsed` is library.parse_library(entitlements, ...). Keys are
@@ -134,7 +144,9 @@ def store_library(conn, parsed, entitlements, fetched_at):
                 "VALUES (?,?,?)",
                 (shapes.as_text(entry.get("id")), fetched_at,
                  json.dumps(entry, sort_keys=True)))
-        new_items = sum(_store_item(conn, item) for item in parsed.items)
+        details = details or {}
+        new_items = sum(_store_item(conn, item, details.get(item.machine_name))
+                        for item in parsed.items)
         conn.execute("DELETE FROM external_keys")
         conn.executemany(
             "INSERT OR REPLACE INTO external_keys (entitlement_id, machine_name, "

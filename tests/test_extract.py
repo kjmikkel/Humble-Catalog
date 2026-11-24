@@ -342,3 +342,56 @@ def test_run_closes_its_connection_when_it_raises(tmp_path, monkeypatch):
     assert len(opened) == 1
     with pytest.raises(sqlite3.ProgrammingError):
         opened[0].execute("SELECT 1")
+
+
+def test_an_empty_library_over_a_full_catalog_is_refused(tmp_path):
+    # Final review: a 200 with no results and a total of 0 passes
+    # check_complete; storing it would wipe every key.
+    _run(tmp_path)
+    with pytest.raises(MalformedLibrary, match="no library entries"):
+        _run(tmp_path, fetch=_fetcher([]))
+    assert _count(tmp_path, "external_keys") == 1
+
+
+def test_a_library_with_no_keys_over_a_catalog_with_keys_is_refused(tmp_path):
+    # E.g. Humble renames entitlements.keys: every key would vanish.
+    _run(tmp_path)
+    with pytest.raises(MalformedLibrary, match="no keys"):
+        _run(tmp_path, fetch=_fetcher([LIBRARY[0]]))
+    assert _count(tmp_path, "external_keys") == 1
+
+
+def test_a_rebuild_after_reset_restores_what_the_old_orders_knew(tmp_path):
+    # Final review: after a reset, items are recreated from raw_library,
+    # which carries no type, formats, publisher or cover; the old order
+    # cache does, and survives the reset.
+    conn = db.connect(tmp_path / "t.db")
+    conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) VALUES "
+                 "('apk456', '2026-01-01T00:00:00', ?)", (json.dumps({
+                     "product": {"human_name": "Bundle One"},
+                     "subproducts": [
+                         {"machine_name": "lanternfall_examplepress",
+                          "human_name": "Lanternfall",
+                          "payee": {"human_name": "Example Press"},
+                          "icon": "https://hb.imgix.net/lanternfall.jpg",
+                          "downloads": [{"platform": "android",
+                                         "download_struct": [{"name": "APK"}]}]},
+                         {"machine_name": "tidewright_examplepress",
+                          "human_name": "Tidewright",
+                          "payee": {"human_name": "Example Press"},
+                          "downloads": [{"platform": "ebook", "download_struct": [
+                              {"name": "EPUB"}, {"name": "PDF"}]}]}]}),))
+    conn.commit()
+    conn.close()
+    plain = [_download("lanternfall_examplepress", "Lanternfall", sub_title="Bundle One"),
+             _download("tidewright_examplepress", "Tidewright", sub_title="Bundle One")]
+    _run(tmp_path, fetch=_fetcher(plain))
+    conn = db.connect(tmp_path / "t.db")
+    rows = {r["machine_name"]: r for r in conn.execute(
+        "SELECT i.machine_name, i.type, i.publisher, i.cover_url, d.formats "
+        "FROM items i JOIN downloads d ON d.item_id = i.id")}
+    conn.close()
+    app, book = rows["lanternfall_examplepress"], rows["tidewright_examplepress"]
+    assert (app["type"], app["publisher"], app["cover_url"]) == (
+        "android", "Example Press", "https://hb.imgix.net/lanternfall.jpg")
+    assert (book["type"], book["formats"]) == ("ebook", "epub,pdf")

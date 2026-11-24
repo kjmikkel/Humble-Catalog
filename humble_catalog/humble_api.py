@@ -112,6 +112,13 @@ _REPLAY_JS = """async ({url, headers, fields, page, limit}) => {
 # multipart boundary included, which must match the body it builds.
 _REPLAYED = ("accept", "next-action", "next-router-state-tree")
 
+# The Library's filters at their neutral values (measured 2026-11-24). The
+# harvest window is visible and the page may remember a search or "hide
+# revealed"; replaying that would store a filtered view as the whole
+# library, and its total would still pass check_complete.
+_UNFILTERED = {"_1_query": "", "_1_sort": "mostRecent", "_1_hideRevealed": "false",
+               "_1_hideExpired": "false", "_1_dateExpires": ""}
+
 
 def _signed_out(url):
     return urlsplit(url or "").hostname == _AUTH_HOST
@@ -175,6 +182,12 @@ def _library_page(text):
     """The results and pagination in one Server Action answer."""
     for found in rsc.resolved_dicts(text):
         if isinstance(found.get("results"), list):
+            # An empty, failed answer can carry a total of 0 and so pass
+            # check_complete; the page's own flag is the only tell.
+            if found.get("success") is not True:
+                raise MalformedLibrary(
+                    "a library page did not report success; Humble may have "
+                    "changed the page")
             return found["results"], as_mapping(found.get("pagination"))
     raise MalformedLibrary(
         "a library page held no library results; Humble may have changed the page")
@@ -184,7 +197,9 @@ def _fetch_pages(page, delay, page_size):
     request = _capture(page)
     arg = {"url": request.url,
            "headers": {k: v for k, v in request.headers.items() if k in _REPLAYED},
-           "fields": _form_fields(request), "limit": page_size}
+           "fields": [[name, _UNFILTERED.get(name, value)]
+                      for name, value in _form_fields(request)],
+           "limit": page_size}
     entitlements, ids, total_docs = [], set(), None
     number = 1
     while True:
@@ -325,13 +340,22 @@ def _keep_sign_in(port, proc):
                 except Exception:
                     time.sleep(1)
             if browser is not None and _wait_and_keep(browser.contexts[0], proc):
+                kept = True
                 # browser.close() on a connected browser only disconnects;
                 # this shuts Chromium down normally, so the cookies reach
-                # the disk.
-                browser.new_browser_cdp_session().send("Browser.close")
-                kept = True
+                # the disk. The connection may drop mid-shutdown, which is
+                # not a failure.
+                try:
+                    browser.new_browser_cdp_session().send("Browser.close")
+                except Exception:
+                    pass
     finally:
         if not kept and proc.poll() is None:
+            proc.terminate()
+    if kept:
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
             proc.terminate()
 
 
