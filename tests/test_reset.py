@@ -161,9 +161,8 @@ def test_reset_keeps_hidden_keys_but_wipes_external_ones(tmp_path):
                  "(entitlement_id, machine_name, bundle_name, human_name, "
                  "key_type, raw) VALUES ('ent-1', 'twinlantern_steam', "
                  "'Humble Game Bundle: Key Vault', 'Twin Lantern', 'steam', '{}')")
-    conn.execute("INSERT INTO hidden_keys (gamekey, machine_name, hidden_at) "
-                 "VALUES ('kv789', 'twinlantern_steam', "
-                 "'2026-07-31T00:00:00+00:00')")
+    conn.execute("INSERT INTO hidden_keys (entitlement_id, hidden_at) "
+                 "VALUES ('ent-1', '2026-07-31T00:00:00+00:00')")
     conn.commit()
     reset.run(_conn=conn, _input=lambda _prompt: "RESET")
     assert conn.execute(
