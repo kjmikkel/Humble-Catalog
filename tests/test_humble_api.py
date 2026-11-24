@@ -424,3 +424,55 @@ def test_login_with_an_expired_session_opens_the_window(monkeypatch):
                         lambda profile_dir=None: opened.append(profile_dir))
     humble_api.login()
     assert opened == [".playwright-profile"]
+
+
+class _Proc:
+    def __init__(self):
+        self.terminated = False
+
+    def poll(self):
+        return 0 if self.terminated else None
+
+    def terminate(self):
+        self.terminated = True
+
+
+class _NoCdp:
+    def __init__(self):
+        self.chromium = self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def connect_over_cdp(self, url):
+        assert url.startswith("http://127.0.0.1:")
+        raise ConnectionError("no debugger answering")
+
+
+def test_an_abandoned_sign_in_never_leaves_the_debug_port_open(monkeypatch):
+    # Security review of f7fe3ee: if the connection fails or the sign-in
+    # never comes, the window must not stay open with its port listening.
+    import playwright.sync_api
+    monkeypatch.setattr(playwright.sync_api, "sync_playwright", lambda: _NoCdp())
+    monkeypatch.setattr(humble_api.time, "sleep", lambda s: None)
+    proc = _Proc()
+    humble_api._keep_sign_in(4321, proc)
+    assert proc.terminated
+
+
+def test_the_debug_port_listens_on_loopback_only(monkeypatch):
+    launched = []
+
+    class Proc:
+        def wait(self):
+            pass
+
+    monkeypatch.setattr(humble_api.subprocess, "Popen",
+                        lambda args: launched.append(args) or Proc())
+    monkeypatch.setattr(humble_api, "_chromium_path", lambda: "chromium.exe")
+    monkeypatch.setattr(humble_api, "_keep_sign_in", lambda port, proc: None)
+    humble_api.manual_login("profile")
+    assert "--remote-debugging-address=127.0.0.1" in launched[0]

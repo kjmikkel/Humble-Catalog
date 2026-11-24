@@ -263,7 +263,7 @@ def manual_login(profile_dir=".playwright-profile"):
     print("  2. Wait: the window closes by itself once your sign-in is saved.")
     proc = subprocess.Popen(
         [exe, f"--user-data-dir={Path(profile_dir).resolve()}",
-         f"--remote-debugging-port={port}",
+         f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1",
          "--no-first-run", "--no-default-browser-check", LIBRARY])
     _keep_sign_in(port, proc)
     proc.wait()
@@ -304,23 +304,35 @@ def _wait_and_keep(ctx, proc, sleep=time.sleep, now=time.time, interval=3,
 
 
 def _keep_sign_in(port, proc):
+    """Keep the sign-in, and never leave the debugging port behind.
+
+    The window listens on a loopback debugging port only while this
+    runs. Every path that does not end in a kept sign-in -- no connection,
+    the 15-minute wait running out, an error -- closes the window, so the
+    port never outlives the login.
+    """
     from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        browser = None
-        for _ in range(30):
-            if proc.poll() is not None:
-                return
-            try:
-                browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
-                break
-            except Exception:
-                time.sleep(1)
-        if browser is None:
-            return
-        if _wait_and_keep(browser.contexts[0], proc):
-            # browser.close() on a connected browser only disconnects; this
-            # shuts Chromium down normally, so the cookies reach the disk.
-            browser.new_browser_cdp_session().send("Browser.close")
+    kept = False
+    try:
+        with sync_playwright() as p:
+            browser = None
+            for _ in range(30):
+                if proc.poll() is not None:
+                    return
+                try:
+                    browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+                    break
+                except Exception:
+                    time.sleep(1)
+            if browser is not None and _wait_and_keep(browser.contexts[0], proc):
+                # browser.close() on a connected browser only disconnects;
+                # this shuts Chromium down normally, so the cookies reach
+                # the disk.
+                browser.new_browser_cdp_session().send("Browser.close")
+                kept = True
+    finally:
+        if not kept and proc.poll() is None:
+            proc.terminate()
 
 
 def _chromium_path():
