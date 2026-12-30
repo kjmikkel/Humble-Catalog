@@ -67,6 +67,11 @@ ALLOWED = {t.lower() for t in [
     "Science Fiction & Fantasy", "Personal Finance", "Political Science",
     "The Outside", "The Score", "The Way",
 
+    # A file-format marker editions.py strips from titles, named in its
+    # design doc and used as a probe's input. Generic, and already in
+    # pushed history.
+    "Audio Book",
+
     # The tool's own subject matter, which the README and the CLI text
     # cannot avoid naming.
     "Humble Bundle", "Humble Music Bundle",

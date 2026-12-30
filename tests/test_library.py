@@ -216,3 +216,74 @@ def test_a_download_with_no_content_id_still_stops_the_parse():
     entry["contentId"] = None
     with pytest.raises(MalformedLibrary, match="library entry 0: 'contentId'"):
         _parse([entry])
+
+
+def _given(*statuses):
+    """The `entitlements` of a download whose files have these gift states.
+
+    Measured 2026-12-30: giftStatus sits on each download and key inside an
+    entry, never on the entry itself.
+    """
+    return {"keys": [], "downloads": [{"id": f"dl-{n}", "giftStatus": status}
+                                      for n, status in enumerate(statuses)]}
+
+
+def test_a_download_given_away_is_left_out_and_counted():
+    parsed = _parse([_download("quietharbor_examplepress",
+                               "The Quiet Harbor: A Novel",
+                               entitlements=_given("gifted"))],
+                    known={"quietharbor_examplepress"})
+    assert parsed.items == ()
+    assert parsed.left_out == {"gifted": 1}
+
+
+def test_a_copy_given_away_leaves_the_other_copy():
+    parsed = _parse([
+        _download("quietharbor_examplepress", "The Quiet Harbor: A Novel",
+                  entitlements=_given("gifted")),
+        _download("quietharbor_examplepress", "The Quiet Harbor: A Novel",
+                  sub_title="Humble Book Bundle: Second Helping",
+                  entitlements=_given("unassigned"))])
+    item, = parsed.items
+    assert item.bundles == ("Humble Book Bundle: Second Helping",)
+    assert parsed.left_out == {"gifted": 1}
+
+
+@pytest.mark.parametrize("statuses", [
+    (), ("unassigned",), (None,), ("",), (["gifted"],), ("gifted", "unassigned")])
+def test_anything_short_of_wholly_given_away_keeps_the_item(statuses):
+    # Only the one value known to mean "given away" may drop a book.
+    parsed = _parse([_download("quietharbor_examplepress",
+                               "The Quiet Harbor: A Novel",
+                               entitlements=_given(*statuses))])
+    assert len(parsed.items) == 1
+    assert parsed.left_out == {}
+
+
+def test_a_key_given_away_is_left_out_beside_one_that_was_kept():
+    parsed = _parse([_keyed(keys=[
+        {**_key(key_id="key-1"), "giftStatus": "gifted"},
+        {**_key(key_id="key-2"), "giftStatus": "unassigned"}])])
+    assert [k.entitlement_id for k in parsed.keys] == ["key-2"]
+    assert parsed.left_out == {"gifted key": 1}
+
+
+@pytest.mark.parametrize("title", ["No Content", " no content "])
+def test_humbles_empty_placeholder_never_becomes_an_item(title):
+    # Known or not: a catalog that once stored it must not keep it alive.
+    parsed = _parse([_download("placeholder_example", title),
+                     _download("placeholder_example", title, sub_title=COMICS)],
+                    known={"placeholder_example"})
+    assert parsed.items == ()
+    assert parsed.left_out == {"placeholder": 2}
+
+
+def test_a_title_that_only_contains_the_placeholders_words_is_kept():
+    parsed = _parse([_download("quietharbor_examplepress",
+                               "No Content Left Behind")])
+    assert len(parsed.items) == 1
+
+
+def test_a_key_with_the_placeholders_title_is_kept():
+    parsed = _parse([{**_keyed(), "title": "No Content"}])
+    assert len(parsed.keys) == 1

@@ -182,6 +182,17 @@ def test_the_summary_counts_left_out_entries_by_type_without_names(tmp_path, cap
     assert "Hollow Crypt" not in out and "Samples" not in out
 
 
+def test_giving_away_the_last_key_does_not_block_the_harvest(tmp_path, capsys):
+    # The emptied-catalog guard reads "no keys" as a changed page; a key
+    # Humble says was given away explains it.
+    _run(tmp_path)
+    given = [{"id": "key-ent-1", "title": "Widget Quest", "type": "steam",
+              "giftStatus": "gifted"}]
+    _run(tmp_path, fetch=_fetcher([LIBRARY[0], _keyed(keys=given)]))
+    assert _count(tmp_path, "external_keys") == 0
+    assert "Left out: gifted key 1." in capsys.readouterr().out
+
+
 def test_progress_output_never_holds_key_text(tmp_path, capsys):
     _run(tmp_path)
     extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")

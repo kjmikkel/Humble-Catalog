@@ -120,6 +120,16 @@ _UNFILTERED = {"_1_query": "", "_1_sort": "mostRecent", "_1_hideRevealed": "fals
                "_1_hideExpired": "false", "_1_dateExpires": ""}
 
 
+# Entries asked for per page. Large on purpose: Humble's "most recent"
+# order is not stable between requests, so an entry can be served twice at
+# a page boundary while another is never served, and check_complete then
+# refuses the whole harvest. Fewer boundaries, fewer misses. Published
+# measurements of an 8,235-entry library (2026-11, docs of
+# github.com/GalacticHamster/Humble-Comic-Library): 250 per page lost one
+# entry, 1,000 lost none, and 1,000 was the largest size tried.
+_PAGE_SIZE = 1000
+
+
 def _signed_out(url):
     return urlsplit(url or "").hostname == _AUTH_HOST
 
@@ -226,7 +236,7 @@ def _fetch_pages(page, delay, page_size):
     return LibraryFetch(entitlements=entitlements, total_docs=total_docs)
 
 
-def fetch_library(profile_dir=".playwright-profile", delay=4.0, page_size=100,
+def fetch_library(profile_dir=".playwright-profile", delay=4.0, page_size=_PAGE_SIZE,
                   _page=None):
     """Every library entitlement, fetched through the Library page itself.
 

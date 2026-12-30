@@ -58,7 +58,8 @@ def _refuse_an_emptied_catalog(conn, entitlements, parsed):
 
     A failed answer can arrive complete by its own count (0 of 0), and a
     renamed field can drop every key; either would otherwise be stored as
-    the truth, wiping the Keys tab.
+    the truth, wiping the Keys tab. Keys left out because Humble says they
+    were given away are still keys, so they do not trip it.
     """
     has_items = conn.execute("SELECT 1 FROM items LIMIT 1").fetchone()
     has_keys = conn.execute(
@@ -67,7 +68,8 @@ def _refuse_an_emptied_catalog(conn, entitlements, parsed):
         raise library.MalformedLibrary(
             "Humble returned no library entries but the catalog has items; "
             "nothing was written")
-    if has_keys and not parsed.keys:
+    if (has_keys and not parsed.keys
+            and not parsed.left_out.get(library.GIFTED_KEY)):
         raise library.MalformedLibrary(
             "Humble's library held no keys but the catalog has keys; "
             "Humble may have changed the page; nothing was written")

@@ -22,6 +22,13 @@ from humble_catalog.classify import _COMIC_BUNDLE_HINTS, classify
 
 DOWNLOAD = "download_drm_free"
 NO_TYPE = "(no type)"          # how an entry without a type is counted
+GIFTED = "gifted"              # how a download given away is counted
+GIFTED_KEY = "gifted key"      # how a key given away is counted
+PLACEHOLDER = "placeholder"    # how Humble's empty filler entry is counted
+# Humble lists a DRM-free download with this title, and nothing in it, in
+# many bundles. It is filler, not a product: stored, it became one ebook
+# linked to all of them (found 2026-12-30). Matched as the whole title.
+_PLACEHOLDER_TITLE = "no content"
 # Words in a bundle name or title that say "this download is reading or
 # listening matter". Every DRM-free download shares one `type`, a game's
 # build included, so the type alone says nothing (owner's decision: what
@@ -57,7 +64,8 @@ class LibraryKey:
 class Library:
     items: tuple
     keys: tuple
-    left_out: dict             # entitlement type -> count left out
+    left_out: dict             # entitlement type, or GIFTED / GIFTED_KEY /
+                               # PLACEHOLDER, -> count left out
 
 
 def _required(mapping, field, where):
@@ -142,6 +150,17 @@ def _kind_from_fields(entitlement):
     return None
 
 
+def _given_away(child):
+    """True when Humble says this key or download was given to someone.
+
+    `giftStatus` sits on each key and download inside an entry, never on
+    the entry itself, and reads "unassigned" when it was not given away
+    (measured 2026-12-30). Only the one value known to mean a gift counts:
+    a value never seen before must not drop a book the owner still has.
+    """
+    return shapes.as_text(shapes.as_mapping(child).get("giftStatus")) == "gifted"
+
+
 def _book_evidence(entitlements, known):
     """True when a download's group carries positive evidence of a book."""
     first = entitlements[0]
@@ -184,12 +203,15 @@ def parse_library(entitlements, known):
         entry["contentId"] = shapes.as_text(raw.get("contentId"))
         entry["subTitle"] = shapes.as_text(raw.get("subTitle"))
         entry["raw"] = raw
-        key_list = shapes.as_list(
-            shapes.as_mapping(raw.get("entitlements")).get("keys"))
+        holder = shapes.as_mapping(raw.get("entitlements"))
+        key_list = shapes.as_list(holder.get("keys"))
         for k, key in enumerate(key_list):
             key = shapes.as_mapping(key)
             key_where = f"{where}, key {k}"
             key_id = _required(key, "id", key_where)
+            if _given_away(key):
+                left_out[GIFTED_KEY] += 1
+                continue
             keys.append(LibraryKey(
                 entitlement_id=key_id,
                 machine_name=entry["contentId"] or key_id,
@@ -203,6 +225,13 @@ def parse_library(entitlements, known):
                 raw=json.dumps(strip_key_text(key), sort_keys=True)))
         if entry["type"] == DOWNLOAD:
             _required(raw, "contentId", where)
+            if entry["title"].strip().lower() == _PLACEHOLDER_TITLE:
+                left_out[PLACEHOLDER] += 1
+                continue
+            files = shapes.as_list(holder.get("downloads"))
+            if files and all(_given_away(f) for f in files):
+                left_out[GIFTED] += 1
+                continue
             downloads.setdefault(entry["contentId"], []).append(entry)
         elif not key_list:
             left_out[entry["type"] or NO_TYPE] += 1

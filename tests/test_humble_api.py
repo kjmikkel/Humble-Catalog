@@ -150,12 +150,24 @@ def test_fetch_library_pages_until_an_empty_page():
     assert [e["id"] for e in got.entitlements] == ["ent-1", "ent-2", "ent-3"]
     assert got.entitlements[0]["subTitle"] is None       # resolved, not "$undefined"
     assert got.total_docs == 3
-    assert [(a["page"], a["limit"]) for a in page.args] == [(1, 100), (2, 100), (3, 100)]
+    assert [(a["page"], a["limit"]) for a in page.args] == [(1, 1000), (2, 1000), (3, 1000)]
     sent = page.args[0]
     assert sent["url"] == LIB
     assert ["0", '["$K1","bound-argument-example"]'] in sent["fields"]
     assert sent["headers"]["next-action"] == "7f00example"
     assert "content-type" not in sent["headers"]
+
+
+def test_a_full_page_stays_well_inside_the_payload_budget():
+    # A page ten times larger must not trip rsc.BUDGET, which refuses the
+    # whole harvest. Entries here are padded past any real one's size.
+    ids = list(range(1000))
+    answer = _answer(ids, total_pages=1, total_docs=1000)
+    padded = [{**_entry(n), "entitlements": {"keys": [], "downloads": [
+        {f"field{i}": None for i in range(100)}]}} for n in ids]
+    head = answer["text"].split("\n")[0]
+    answer["text"] = head + "\n1:" + json.dumps(padded) + "\n"
+    assert len(_fetch(FakePage([answer])).entitlements) == 1000
 
 
 def test_fetch_library_stops_at_total_pages():
