@@ -65,8 +65,8 @@ def test_index_marks_narrator_and_bundle_sortable():
     assert 'data-sort="narrator"' in html
     assert 'data-sort="bundle"' in html
     assert 'data-sort="read_status"' in html
-    # every sortable header carries an indicator slot (Status added an 11th)
-    assert html.count('class="sort-ind"') == 11
+    # every sortable header carries an indicator slot (First purchased is the 12th)
+    assert html.count('class="sort-ind"') == 12
 
 def test_only_the_table_scrolls_sideways():
     static = (Path(__file__).parent.parent / "humble_catalog" / "webapp"
@@ -3160,7 +3160,7 @@ def test_every_sortable_header_is_a_real_button():
     # reordered. A real button is focusable and answers Enter and Space
     # without a key handler of its own (#39).
     cells = _sort_cells()
-    assert len(cells) == 11, cells
+    assert len(cells) == 12, cells
     assert all('<button type="button" class="sort-btn"' in c for c in cells), cells
 
 
