@@ -87,7 +87,8 @@ class FakeRequest:
 class FakePage:
     """What fetch_library uses of a Playwright page, and nothing else."""
 
-    def __init__(self, answers, final_url=LIB, requests=None, later_url=None):
+    def __init__(self, answers, final_url=LIB, requests=None, later_url=None,
+                 order_answers=None):
         self.url = "about:blank"
         self.final_url = final_url
         self.later_url = later_url      # where the app's own redirect lands
@@ -100,6 +101,9 @@ class FakePage:
         self.handlers = []
         self.args = []
         self.waited = 0
+        self.order_answers = ([_orders_answer(["o1"])] if order_answers is None
+                              else list(order_answers))
+        self.order_pages = []
 
     def on(self, event, handler):
         assert event == "request"
@@ -118,9 +122,28 @@ class FakePage:
             self.url = self.later_url
 
     def evaluate(self, script, arg):
+        if script == humble_api._ORDERS_JS:
+            self.order_pages.append(arg)
+            answer = self.order_answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         assert script == humble_api._REPLAY_JS
         self.args.append(arg)
         return self.answers.pop(0)
+
+
+ORDERS = "https://www.humblebundle.com/home/purchases"
+
+
+def _orders_answer(ids, total_pages=1, status=200, url=ORDERS, unfinished=()):
+    """One order history page; ids in `unfinished` are cancelled orders."""
+    orders = [{"id": i, "orderState": "Cancelled" if i in unfinished else "Complete",
+               "completedAt": "2026-12-02T10:00:00.000Z",
+               "lineItems": [{"name": {"en": f"Example Bundle {i}"}}]} for i in ids]
+    text = "0:" + json.dumps({"orders": orders, "pagination": {
+        "page": 1, "totalPages": total_pages, "totalDocs": 9}}) + "\n"
+    return {"status": status, "url": url, "text": text}
 
 
 def _entry(n):
@@ -236,7 +259,7 @@ def test_fetch_library_waits_between_pages(monkeypatch):
     monkeypatch.setattr(humble_api.time, "sleep", sleeps.append)
     page = FakePage([_answer([1, 2]), _answer([3]), _answer([])])
     _fetch(page, delay=4.0)
-    assert sleeps == [4.0, 4.0]
+    assert sleeps == [4.0, 4.0, 4.0]     # two library pages, one of orders
 
 
 def test_the_login_window_opens_on_the_library_with_a_local_debug_port(monkeypatch):
@@ -356,7 +379,8 @@ def test_the_library_is_fetched_in_a_visible_window(monkeypatch):
     launches = []
     monkeypatch.setattr(playwright.sync_api, "sync_playwright",
                         lambda: _FakePlaywright(launches))
-    monkeypatch.setattr(humble_api, "_fetch_pages", lambda *a: None)
+    monkeypatch.setattr(humble_api, "_fetch_pages",
+                        lambda *a: LibraryFetch(entitlements=[], total_docs=0))
     humble_api.fetch_library("profile", delay=0)
     assert launches[0]["headless"] is False
 
@@ -578,3 +602,81 @@ def test_a_kept_sign_in_survives_the_connection_dropping_on_close(monkeypatch):
     humble_api._keep_sign_in(4321, proc)
     assert not proc.terminated
     assert proc.waited == 15
+
+
+def _with_orders(*order_answers, **kw):
+    page = FakePage([_answer([1, 2, 3], total_pages=1)], order_answers=order_answers)
+    return page, _fetch(page, **kw)
+
+
+def test_the_order_history_is_read_to_the_last_page():
+    page, got = _with_orders(_orders_answer(["o1", "o2"], 2), _orders_answer(["o3"], 2))
+    assert page.order_pages == [1, 2]
+    assert [line.order_id for line in got.purchases] == ["o1", "o2", "o3"]
+    assert got.purchases[0].name_key == "example bundle o1"
+    assert got.purchases_error is None
+
+
+def test_reading_stops_after_a_page_of_known_orders():
+    page, got = _with_orders(_orders_answer(["o1", "o2"], 5),
+                             known_orders=frozenset({"o1", "o2"}))
+    assert page.order_pages == [1]
+    assert got.purchases == []
+
+
+def test_a_page_with_one_new_order_reads_on():
+    page, got = _with_orders(_orders_answer(["o3", "o2"], 5), _orders_answer(["o1"], 5),
+                             known_orders=frozenset({"o1", "o2"}))
+    assert page.order_pages == [1, 2]
+    assert [line.order_id for line in got.purchases] == ["o3"]
+
+
+def test_an_unfinished_order_does_not_keep_the_reading_going():
+    page, _ = _with_orders(_orders_answer(["o2", "o1"], 5, unfinished=["o2"]),
+                           known_orders=frozenset({"o1"}))
+    assert page.order_pages == [1]
+
+
+def test_a_page_of_only_unfinished_orders_does_not_end_the_reading():
+    page, got = _with_orders(_orders_answer(["o2"], 2, unfinished=["o2"]),
+                             _orders_answer(["o1"], 2))
+    assert page.order_pages == [1, 2]
+    assert [line.order_id for line in got.purchases] == ["o1"]
+
+
+@pytest.mark.parametrize("bad", [
+    _orders_answer([], 2, status=500),
+    _orders_answer(["o2"], 2, url="https://auth.humblebundle.com/login")])
+def test_a_failed_order_page_keeps_the_library_and_no_dates(bad):
+    _, got = _with_orders(_orders_answer(["o1"], 2), bad)
+    assert len(got.entitlements) == 3
+    assert got.purchases is None
+    assert "order page 2" in got.purchases_error
+
+
+def test_an_order_history_without_orders_is_an_error():
+    _, got = _with_orders({"status": 200, "url": ORDERS, "text": '0:{"a":1}\n'})
+    assert got.purchases is None
+    assert "no orders" in got.purchases_error
+
+
+def test_an_account_with_no_orders_is_not_an_error():
+    text = '0:{"orders":[],"pagination":{"totalPages":0,"totalDocs":0}}\n'
+    _, got = _with_orders({"status": 200, "url": ORDERS, "text": text})
+    assert (got.purchases, got.purchases_error) == ([], None)
+
+
+def test_an_order_history_without_a_page_count_is_an_error():
+    # Reading one page and calling it all would look like success.
+    answer = _orders_answer(["o1"])
+    answer["text"] = answer["text"].replace("totalPages", "pages")
+    _, got = _with_orders(answer)
+    assert got.purchases is None
+    assert "page count" in got.purchases_error
+
+
+def test_a_browser_error_is_reported_by_type_only():
+    _, got = _with_orders(RuntimeError("secret"))
+    assert got.purchases is None
+    assert "RuntimeError" in got.purchases_error
+    assert "secret" not in got.purchases_error

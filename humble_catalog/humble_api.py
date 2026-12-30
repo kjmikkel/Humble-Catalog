@@ -1,7 +1,7 @@
 import socket
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -11,6 +11,7 @@ import requests
 
 from humble_catalog import rsc
 from humble_catalog.library import MalformedLibrary
+from humble_catalog.purchases import MalformedOrders, parse_orders
 from humble_catalog.shapes import as_list, as_mapping, as_text
 
 BASE = "https://www.humblebundle.com"
@@ -93,6 +94,9 @@ class HumbleClient:
 class LibraryFetch:
     entitlements: list         # resolved result dicts, in page order
     total_docs: object         # pagination.totalDocs as Humble sent it
+    purchases: object = None   # [PurchaseLine] of orders not known yet, or
+                               # None when the order history was not read
+    purchases_error: object = None   # why not; safe to print
 
 
 # Runs inside the Library page, so the request carries the page's own
@@ -107,6 +111,14 @@ _REPLAY_JS = """async ({url, headers, fields, page, limit}) => {
                               credentials: "same-origin"});
   return {status: r.status, url: r.url, text: await r.text()};
 }"""
+
+# The order history is a plain page, asked for as its flight payload.
+_ORDERS_JS = """async (page) => {
+  const r = await fetch("/home/purchases?page=" + page,
+                        {headers: {RSC: "1"}, credentials: "same-origin"});
+  return {status: r.status, url: r.url, text: await r.text()};
+}"""
+_MAX_ORDER_PAGES = 200         # six orders each; ends a count gone wrong
 
 # Headers the replay carries over. The browser sets the rest itself, the
 # multipart boundary included, which must match the body it builds.
@@ -236,17 +248,83 @@ def _fetch_pages(page, delay, page_size):
     return LibraryFetch(entitlements=entitlements, total_docs=total_docs)
 
 
+def _orders_page(text):
+    """(orders, page count) in one order history answer."""
+    orders, pagination = {}, {}
+    for found in rsc.resolved_dicts(text):
+        if isinstance(found.get("lineItems"), list):
+            # By id, as the payload may hold one order twice; one without
+            # an id is kept for parse_orders to refuse by position.
+            orders.setdefault(as_text(found.get("id")) or len(orders), found)
+        elif "totalDocs" in found and not pagination:
+            pagination = found
+    if not orders and pagination.get("totalDocs") != 0:
+        raise MalformedOrders("the page held no orders; Humble may have changed it")
+    pages = pagination.get("totalPages")
+    if not isinstance(pages, int) or isinstance(pages, bool):
+        raise MalformedOrders("no page count; Humble may have changed the page")
+    return list(orders.values()), pages
+
+
+def _fetch_orders(page, delay, known):
+    """The lines of every order not in `known`, newest order first.
+
+    All or nothing: a caller storing half a first read would find the
+    newest page known next time and never read the rest. Stops after a
+    page that brings no new order, as the history lists the newest first
+    and an order moved over from the old site arrives as a new one.
+    """
+    lines, seen = [], set()
+    for number in range(1, _MAX_ORDER_PAGES + 1):
+        time.sleep(delay)
+        answer = as_mapping(page.evaluate(_ORDERS_JS, number))
+        if answer.get("status") != 200 or _signed_out(as_text(answer.get("url"))):
+            raise MalformedOrders(f"order page {number} -> {answer.get('status')}")
+        try:
+            orders, pages = _orders_page(as_text(answer.get("text")) or "")
+            found = parse_orders(orders)
+        except MalformedOrders as exc:
+            raise MalformedOrders(f"order page {number}: {exc}") from None
+        ids = {line.order_id for line in found}
+        lines.extend(line for line in found if line.order_id not in known | seen)
+        # An empty set is a page of unfinished orders, which says nothing
+        # about the pages after it.
+        if number >= pages or (ids and ids <= known):
+            return lines
+        seen |= ids
+    raise MalformedOrders(f"more than {_MAX_ORDER_PAGES} order pages")
+
+
+def _fetch_all(page, delay, page_size, known_orders):
+    """The library, then the order history, which can only fail quietly.
+
+    The dates are an extra: losing them must not cost the harvest. An
+    error this module wrote is safe to show; any other is named by its
+    type alone, since its text could quote an order.
+    """
+    fetched = _fetch_pages(page, delay, page_size)
+    try:
+        return replace(fetched, purchases=_fetch_orders(page, delay, known_orders))
+    except MalformedOrders as exc:
+        return replace(fetched, purchases_error=str(exc))
+    except Exception as exc:
+        return replace(fetched, purchases_error=type(exc).__name__)
+
+
 def fetch_library(profile_dir=".playwright-profile", delay=4.0, page_size=_PAGE_SIZE,
-                  _page=None):
+                  known_orders=frozenset(), _page=None):
     """Every library entitlement, fetched through the Library page itself.
 
     The Server Action id is a build hash that changes on Humble deploys,
     so nothing here knows it: the page makes its own request, and that
     request is replayed in the page with a larger page size. Completeness
     is the caller's check (library.check_complete) against total_docs.
+
+    The same window then reads the order history for purchase dates, up
+    to the orders in `known_orders`.
     """
     if _page is not None:
-        return _fetch_pages(_page, delay, page_size)
+        return _fetch_all(_page, delay, page_size, known_orders)
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         # Visible, not headless: Humble answers every Library Server Action
@@ -255,7 +333,7 @@ def fetch_library(profile_dir=".playwright-profile", delay=4.0, page_size=_PAGE_
         ctx = p.chromium.launch_persistent_context(profile_dir, headless=False)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            return _fetch_pages(page, delay, page_size)
+            return _fetch_all(page, delay, page_size, known_orders)
         finally:
             ctx.close()
 

@@ -18,3 +18,6 @@ def test_the_live_library_is_complete():
     fetched = humble_api.fetch_library()
     library.check_complete(fetched.entitlements, fetched.total_docs)
     assert len(fetched.entitlements) > 0
+    # Counts only, as above: an order names what was bought.
+    assert fetched.purchases_error is None
+    assert len(fetched.purchases) > 0
