@@ -146,13 +146,14 @@ def db_terms(path):
         found.add(r["v"])
     for r in conn.execute("SELECT DISTINCT name AS v FROM bundles"):
         found.add(r["v"])
-    # A bundle holding only keys has no row in `bundles` since schema 14.
+    # A bundle holding only keys has no row in `bundles` since schema 14,
+    # and a key's own title is in no other table.
     for table in ("external_keys", "external_keys_legacy"):
         columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-        if "bundle_name" in columns:
+        for col in sorted({"bundle_name", "human_name"} & columns):
             found.update(r["v"] for r in conn.execute(
-                f"SELECT DISTINCT bundle_name AS v FROM {table} "
-                "WHERE bundle_name IS NOT NULL"))
+                f"SELECT DISTINCT {col} AS v FROM {table} "
+                f"WHERE {col} IS NOT NULL"))
     for col in ("authors", "narrator", "genre"):
         for r in conn.execute(f"SELECT {col} AS v FROM enrichment WHERE {col} IS NOT NULL"):
             try:
@@ -187,6 +188,23 @@ def sheet_terms(directory):
     return found
 
 
+# Exceptions kept out of the repo, one per line, "#" for a comment. ALLOWED
+# is public, so an entry there says the library holds something by that
+# name; a coincidence with an owned title belongs here instead. A clone
+# without this file only checks more strictly.
+LOCAL_ALLOWED = "leak_allowed.local.txt"
+
+
+def local_allowed(root):
+    """The lowered exceptions in LOCAL_ALLOWED, or none without the file."""
+    path = root / LOCAL_ALLOWED
+    if not path.exists():
+        return set()
+    lines = (line.strip() for line in
+             path.read_text(encoding="utf-8-sig").splitlines())
+    return {line.lower() for line in lines if line and not line.startswith("#")}
+
+
 def partition_terms(root=ROOT):
     """(terms to search for, terms exempted as common words).
 
@@ -200,9 +218,10 @@ def partition_terms(root=ROOT):
     """
     terms = db_terms(root / "catalog.db") | sheet_terms(root / "Reference spreadsheets")
     terms = {t.strip() for t in terms if t and str(t).strip()}
+    allowed = ALLOWED | local_allowed(root)
     terms = {t for t in terms
              if len(t) >= 4 and not t.replace(".", "").isdigit()
-             and t.lower() not in ALLOWED}
+             and t.lower() not in allowed}
     exempt = {t for t in terms if is_common_word(t)}
     return terms - exempt, exempt
 
@@ -397,13 +416,17 @@ def main(argv=()):
     # visible rather than assumed, and it moves as the library grows.
     if exempt:
         print(f"{len(exempt)} single common words exempt by frequency")
+    local = len(local_allowed(ROOT))
+    if local:
+        print(f"{local} exceptions from {LOCAL_ALLOWED}")
     if hits:
         print(f"LEAK: {len(hits)} term(s) from the private library found "
               f"in {'the staged changes' if staged else 'the repo'}:")
         for t in sorted(hits):
             print(f"  {t!r}: {sorted(set(hits[t]))}")
         print("Fix: replace with invented names from docs/TEST-DATA.md, "
-              "or add to ALLOWED above with a comment saying why it is benign.")
+              f"or, for a coincidence, add it to {LOCAL_ALLOWED} (git-ignored) "
+              "with a comment saying why it is benign.")
         return 1
     print("clean")
     return 0

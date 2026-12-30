@@ -174,8 +174,8 @@ def main():
                 print(f"      ... and {len(where) - 5} more")
         print("A hit here cannot be fixed by editing a file: the term is in "
               "history.\nCheck the context first — most hits are ordinary "
-              "prose matching as a\nsubstring, which belongs in ALLOWED in "
-              "leak_check.py. A genuine leak\nneeds the history rewritten "
+              "prose matching as a\nsubstring, which belongs in the git-ignored\n"
+              "leak_allowed.local.txt. A genuine leak\nneeds the history rewritten "
               "(git filter-repo) before any public push.")
         return 1
     print("history clean")
