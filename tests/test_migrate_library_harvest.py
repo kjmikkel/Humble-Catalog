@@ -91,7 +91,7 @@ def test_the_migration_backs_up_first(old, capsys):
 
 def test_the_migration_sets_schema_14(old):
     conn = _migrated(old)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
 
 
 def test_bundles_are_names_only(old):
@@ -175,7 +175,7 @@ def test_a_second_connect_is_a_no_op(old):
     _migrated(old).close()
     conn = _migrated(old)
     assert conn.execute("SELECT COUNT(*) FROM bundles").fetchone()[0] == 2
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
     assert len(list((old.parent / "backups").glob("catalog-*.db"))) == 1
 
 
@@ -208,7 +208,7 @@ def test_a_failure_mid_migration_rolls_back(old, monkeypatch):
 def test_a_new_database_needs_no_migration(tmp_path):
     conn = db.connect(tmp_path / "new.db")
     assert _columns(conn, "bundles") == ["name"]
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
     assert not (tmp_path / "backups").exists()
 
 

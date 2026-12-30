@@ -1,6 +1,9 @@
 """Purchase dates from order names: the pure rules and their table."""
+import json
+
 import pytest
 
+from humble_catalog import db, purchases
 from humble_catalog.purchases import (MalformedOrders, PurchaseDates,
                                       PurchaseLine, name_key, parse_orders)
 
@@ -81,3 +84,50 @@ def test_a_title_is_used_only_when_no_bundle_is_dated():
     assert dates.first(["Bundle Two"], "Salt and Sextant") == "2018-01-01"
     assert dates.first([], "The Quiet Harbor") is None
     assert dates.first([None], None) is None
+
+
+def _schema_14(path, orders):
+    """A catalog from just before purchase_dates, holding `orders`."""
+    conn = db.connect(path)
+    conn.execute("DROP TABLE IF EXISTS purchase_dates")
+    conn.executemany("INSERT INTO raw_orders VALUES (?, '2026-01-01', ?)",
+                     [(key, raw if isinstance(raw, str) else json.dumps(raw))
+                      for key, raw in orders.items()])
+    conn.execute("PRAGMA user_version = 14")
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _rows(conn):
+    return conn.execute("SELECT COUNT(*) FROM purchase_dates").fetchone()[0]
+
+
+def test_schema_15_dates_bundles_from_the_old_orders(tmp_path):
+    path = _schema_14(tmp_path / "t.db", {
+        "k1": {"created": "2020-05-01T18:00:00.123456",
+               "product": {"human_name": "Bundle One"}},
+        "k2": {"created": "2019-03-02T18:00:00.123456",
+               "product": {"human_name": "Bundle One"}},
+        "k3": "not json", "k4": {"product": {"human_name": "Bundle Two"}},
+        "k5": {"created": "2020-01-01T00:00:00"}, "k6": "[]"})
+    conn = db.connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+    assert purchases.load(conn).first(["Bundle One"], None) == "2019-03-02"
+    assert _rows(conn) == 2
+    assert purchases.known_orders(conn) == frozenset()
+    conn.close()
+    conn = db.connect(path)
+    assert _rows(conn) == 2
+    conn.close()
+
+
+def test_store_lines_counts_new_orders_once(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    lines = parse_orders([_order(names=(BOOKS, "Salt and Sextant"))])
+    assert purchases.store_lines(conn, lines) == 1
+    assert purchases.store_lines(conn, lines) == 0
+    assert _rows(conn) == 2
+    assert purchases.known_orders(conn) == frozenset({"o1"})
+    assert purchases.load(conn).first([BOOKS], None) == "2026-12-02"
+    conn.close()

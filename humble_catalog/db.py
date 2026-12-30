@@ -55,14 +55,23 @@ CREATE TABLE IF NOT EXISTS enrichment (
   source_url TEXT, pre_edit TEXT,
   hand_edited INTEGER NOT NULL DEFAULT 0,
   enrich_override INTEGER NOT NULL DEFAULT 0);
-/* The old order API's responses. Nothing reads it since schema 14; it is
-   kept as an inert archive and never dropped automatically. */
+/* The old order API's responses. Nothing has written it since schema 14.
+   It is read for what the library no longer says: which items were books
+   (extract._order_details) and, once, when bundles were bought (schema
+   15). Never dropped automatically. */
 CREATE TABLE IF NOT EXISTS raw_orders (
   gamekey TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, json TEXT NOT NULL);
 /* Each library entitlement as last fetched, key text stripped: the
    preserved layer `reparse` rebuilds from. */
 CREATE TABLE IF NOT EXISTS raw_library (
   entitlement_id TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, json TEXT NOT NULL);
+/* When a name was bought: one row per order and folded name
+   (purchases.name_key), a bundle's or a single item's. The id tells an
+   order already read from a new one; "legacy:<gamekey>" came from
+   raw_orders. Nothing else about an order is ever stored. */
+CREATE TABLE IF NOT EXISTS purchase_dates (
+  order_id TEXT NOT NULL, name_key TEXT NOT NULL, purchased_at TEXT NOT NULL,
+  PRIMARY KEY (order_id, name_key));
 CREATE TABLE IF NOT EXISTS source_cache (
   source TEXT NOT NULL, query TEXT NOT NULL, fetched_at TEXT NOT NULL, json TEXT,
   PRIMARY KEY (source, query));
@@ -527,6 +536,15 @@ def _migrate(conn):
         # that destroys data, so it backs up first and runs as one
         # transaction; a database SCHEMA just made has nothing to move.
         _migrate_to_library_harvest(conn)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 15:
+        # Purchase dates by name, from the orders still cached. Copied
+        # rather than read from raw_orders on demand: those rows are whole
+        # orders, too slow to parse on every page load, and final. Only
+        # adds rows, so no backup.
+        from humble_catalog import purchases
+        purchases.copy_old_orders(conn)
+        conn.execute("PRAGMA user_version = 15")
+        conn.commit()
 
 def _migrate_harvest_run_interrupted(conn):
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(harvest_run)")}

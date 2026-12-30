@@ -10,6 +10,7 @@ An order also carries an address, an email, an IP and payment details.
 Only the folded name, the day and the order's id leave parse_orders, and
 its errors name a position and a field, never a value.
 """
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -18,6 +19,10 @@ from humble_catalog.shapes import as_list, as_mapping, as_text, first_text
 
 # Everything that is not a letter or digit in any script; \W keeps "_".
 _NOT_WORD = re.compile(r"[\W_]+")
+
+
+# Prefixes the gamekey of an order copied from the old order cache.
+LEGACY = "legacy:"
 
 
 class MalformedOrders(ValueError):
@@ -103,3 +108,40 @@ def parse_orders(orders):
                 raise MalformedOrders(f"{where}, line {n}: 'name' is missing or not text")
             lines.append(PurchaseLine(order_id, key, day))
     return lines
+
+
+def copy_old_orders(conn):
+    """Date every bundle the old order cache names. Does not commit."""
+    lines = []
+    for gamekey, raw in conn.execute("SELECT gamekey, json FROM raw_orders"):
+        try:
+            order = as_mapping(json.loads(raw))
+        except ValueError:
+            continue
+        name = as_text(as_mapping(order.get("product")).get("human_name"))
+        key, day = name_key(name or ""), _day(order.get("created"))
+        if key and day:
+            lines.append(PurchaseLine(LEGACY + gamekey, key, day))
+    store_lines(conn, lines)
+
+
+def store_lines(conn, lines):
+    """Add lines; returns how many orders were new. Does not commit."""
+    lines = list(lines)
+    before = {r[0] for r in conn.execute("SELECT order_id FROM purchase_dates")}
+    conn.executemany("INSERT OR IGNORE INTO purchase_dates VALUES (?,?,?)",
+                     [(l.order_id, l.name_key, l.purchased_at) for l in lines])
+    return len({l.order_id for l in lines} - before)
+
+
+def known_orders(conn):
+    """Ids of the orders already read from Humble's order history."""
+    return frozenset(r[0] for r in conn.execute(
+        "SELECT DISTINCT order_id FROM purchase_dates")
+        if not r[0].startswith(LEGACY))
+
+
+def load(conn):
+    """The first purchase day of every name, ready to ask."""
+    return PurchaseDates({r[0]: r[1] for r in conn.execute(
+        "SELECT name_key, MIN(purchased_at) FROM purchase_dates GROUP BY name_key")})

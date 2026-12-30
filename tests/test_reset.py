@@ -47,6 +47,16 @@ def test_reset_wipes_derived_but_preserves_caches(tmp_path):
     assert conn.execute("SELECT COUNT(*) c FROM source_cache").fetchone()["c"] == 1
 
 
+def test_a_reset_keeps_purchase_dates(tmp_path, capsys):
+    # Order history dates cost a read of every page to get back.
+    conn = db.connect(tmp_path / "t.db")
+    _seed(conn)
+    conn.execute("INSERT INTO purchase_dates VALUES ('o1', 'b', '2019-03-02')")
+    reset.run(_conn=conn, _input=lambda prompt: "RESET")
+    assert conn.execute("SELECT COUNT(*) c FROM purchase_dates").fetchone()["c"] == 1
+    assert "purchase_dates" in capsys.readouterr().out
+
+
 def test_reset_snapshots_user_data(tmp_path):
     conn = db.connect(tmp_path / "t.db")
     _seed(conn)

@@ -3,9 +3,9 @@ from humble_catalog import db
 
 # Deleted in this order so PRAGMA foreign_keys = ON is always satisfied:
 # every child/association table before the items and bundles it references.
-# user_item_data, raw_library, raw_orders, and source_cache are
-# deliberately absent - they are the preserved layer a rebuild reads from
-# (raw_orders only to recognise books the old order API classified).
+# user_item_data, raw_library, raw_orders, purchase_dates and source_cache
+# are deliberately absent - they are the preserved layer a rebuild reads
+# from (raw_orders only to recognise books the old order API classified).
 DERIVED_TABLES = ("item_bundles", "downloads", "external_keys", "enrichment",
                   "merges", "dismissed_pairs", "run_status", "items", "bundles")
 
@@ -28,8 +28,9 @@ def run(db_path="catalog.db", _conn=None, _input=None):
         n_items = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
         print(f"This wipes the derived catalog ({n_items} items): items, "
               "bundles, enrichment, merges, and dedupe state.\n"
-              "Downloads (raw_library, raw_orders, source_cache), cover files, "
-              "and your ratings/tags/comments are kept.\n"
+              "Downloads (raw_library, raw_orders, purchase_dates, "
+              "source_cache), cover files, and your ratings/tags/comments "
+              "are kept.\n"
               "Hand edits, type overrides, and merges are NOT kept.")
         try:
             answer = ask("Type RESET to continue: ").strip()
