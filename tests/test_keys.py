@@ -491,13 +491,13 @@ def test_the_label_is_the_key_type(tmp_path):
     assert rows[0]["key_type_label"] == "uplay"
 
 
-def test_report_rows_carry_no_purchase_date_or_bundle_link(tmp_path):
+def test_report_rows_carry_no_order_or_bundle_link(tmp_path):
     conn = _conn(tmp_path, [("Cinder Vale", "steam", None)])
     try:
         built = keys.report(conn, now=NOW)
     finally:
         conn.close()
-    assert not {"gamekey", "bundle_url", "purchased_at"} & set(built["rows"][0])
+    assert not {"gamekey", "bundle_url"} & set(built["rows"][0])
     assert "missing_keys" not in built
 
 
@@ -580,3 +580,24 @@ def test_unmapped_hides_count_as_stale(tmp_path):
         assert keys.report(conn, now=NOW)["stale_hides"] == 1
     finally:
         conn.close()
+
+
+def test_a_key_carries_its_bundles_purchase_date(tmp_path):
+    conn = _conn(tmp_path, [("Neon Drifter", "steam", None)])
+    conn.execute("INSERT INTO purchase_dates VALUES "
+                 "('o1', 'humble game bundle key vault', '2023-05-06')")
+    row, = keys.report(conn, now=NOW)["rows"]
+    assert row["purchased_at"] == "2023-05-06"
+    conn.close()
+
+
+def test_a_key_bought_alone_is_dated_by_its_own_name(tmp_path):
+    conn = _conn(tmp_path, [("Neon Drifter", "steam", None),
+                            ("Starfall Rally", "steam", None)])
+    conn.execute("UPDATE external_keys SET bundle_name = NULL")
+    conn.execute("INSERT INTO purchase_dates VALUES "
+                 "('o1', 'neon drifter', '2023-05-06')")
+    rows = keys.report(conn, now=NOW)["rows"]
+    assert {r["product"]: r["purchased_at"] for r in rows} == {
+        "Neon Drifter": "2023-05-06", "Starfall Rally": None}
+    conn.close()

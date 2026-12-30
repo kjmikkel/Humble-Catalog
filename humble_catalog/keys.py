@@ -19,7 +19,7 @@ import datetime as dt
 import json
 import sys
 
-from humble_catalog import db, game_match, import_games, stats
+from humble_catalog import db, game_match, import_games, purchases, stats
 
 # Every key lands in exactly one of these, so the counts partition
 # external_keys. `matched` is the only one not reported.
@@ -258,6 +258,7 @@ def report(conn, now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     pools = _store_pools(conn)
     libraries = import_games.imported_stores(conn)
+    dates = purchases.load(conn)
     counts = {state: 0 for state in STATES}
     ranked, total = [], 0
     for row, raw in _key_rows(conn):
@@ -308,6 +309,7 @@ def report(conn, now=None):
             # A label only: every decision above came from key_type.
             "key_type_label": label or row["key_type"] or "",
             "bundle": row["bundle"],
+            "purchased_at": dates.first([row["bundle"]], row["product"]),
             "expires": expires.isoformat() if expires else None,
             "expired": expired,
             # Whole days, floored, and None once the date has passed --

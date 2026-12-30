@@ -131,3 +131,20 @@ def test_store_lines_counts_new_orders_once(tmp_path):
     assert purchases.known_orders(conn) == frozenset({"o1"})
     assert purchases.load(conn).first([BOOKS], None) == "2026-12-02"
     conn.close()
+
+
+def test_items_carry_the_day_they_were_first_bought(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    conn.execute("INSERT INTO bundles VALUES ('Bundle One')")
+    for n, name in enumerate(("Salt and Sextant", "The Quiet Harbor",
+                              "The Copper Almanac"), 1):
+        conn.execute("INSERT INTO items (id, machine_name, name) VALUES (?,?,?)",
+                     (n, f"m{n}", name))
+        conn.execute("INSERT INTO enrichment (item_id) VALUES (?)", (n,))
+    conn.execute("INSERT INTO item_bundles VALUES (1, 'Bundle One')")
+    purchases.store_lines(conn, [PurchaseLine("o1", "bundle one", "2020-05-01"),
+                                 PurchaseLine("o2", "the quiet harbor", "2021-06-02")])
+    assert {i["name"]: i["first_purchased"] for i in db.fetch_items(conn)} == {
+        "Salt and Sextant": "2020-05-01", "The Quiet Harbor": "2021-06-02",
+        "The Copper Almanac": None}
+    conn.close()

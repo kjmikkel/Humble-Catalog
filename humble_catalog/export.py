@@ -1,5 +1,6 @@
 import csv
 import re
+from datetime import date
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
@@ -8,11 +9,8 @@ from humble_catalog import db
 COLUMNS = ("title", "type", "publisher", "authors", "genre", "series",
            "series_number", "narrator", "illustrator", "my_rating",
            "external_rating", "rating_source", "formats", "bundles",
-           "status", "edited", "user_tags", "user_comment", "read_status")
-# No first_purchased: Humble's library carries no order dates since the
-# 2026-11 redesign, so it was removed for every row rather than shown for
-# some. A saved selection naming it is filtered by _columns like any
-# unknown name.
+           "first_purchased", "status", "edited", "user_tags", "user_comment",
+           "read_status")
 
 # read_status is stored as a stable snake_case key; the export shows the
 # human label, matching how the rest of the export favours readable cells.
@@ -71,6 +69,8 @@ def _row(item, columns):
                   user_tags="; ".join(item["user_tags"]),
                   formats="; ".join(item["formats"]),
                   bundles="; ".join(b["name"] for b in item["bundles"]),
+                  first_purchased=(date.fromisoformat(item["first_purchased"])
+                                   if item["first_purchased"] else None),
                   edited="yes" if item["edited"] else None,
                   read_status=READ_STATUS_LABELS.get(
                       item["read_status"], item["read_status"]))
@@ -81,6 +81,12 @@ def _row(item, columns):
 def write_csv(conn, fh, ids=None, columns=None):
     # Caller owns encoding: open files with encoding="utf-8-sig", newline="".
     # Row selection and ordering policy live in _select.
+    #
+    # first_purchased arrives as a datetime.date, not a string: csv.writer
+    # calls str() on non-string values and str(date(2019, 3, 2)) is exactly
+    # "2019-03-02". Do not "fix" that by formatting in _row, or write_xlsx
+    # loses its typed cell; test_first_purchased_is_a_date_that_csv_stringifies
+    # pins it.
     cols = _columns(columns)
     writer = csv.writer(fh)
     writer.writerow(cols)
@@ -109,6 +115,13 @@ def _style(ws, columns):
     ws.freeze_panes = "A2"
     last_col = get_column_letter(len(columns))
     ws.auto_filter.ref = f"A1:{last_col}{ws.max_row}"
+    # Looked up in the columns ACTUALLY being written, not in COLUMNS: the
+    # column set is a runtime choice, and absent means nothing to format.
+    if "first_purchased" in columns:
+        date_col = columns.index("first_purchased") + 1
+        for row in ws.iter_rows(min_row=2, min_col=date_col, max_col=date_col):
+            # The cell holds a real date; this is only how Excel renders it.
+            row[0].number_format = "YYYY-MM-DD"
     for idx, column in enumerate(ws.iter_cols(), start=1):
         # Row 1 is in `column`, so the header's own width is the floor
         # for free -- an empty column stays as wide as its name.

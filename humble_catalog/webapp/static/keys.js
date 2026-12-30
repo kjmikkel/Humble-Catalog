@@ -126,7 +126,7 @@ function renderKeys() {
     ${!rows.length ? `<p class="section-empty">${emptyMessage}${fetchHint}${importHint}</p>` : ""}
     <div id="key-table-wrap"${rows.length ? "" : " hidden"}>
     <table id="key-table"><thead><tr>
-      <th>Product</th><th>Store</th><th>Bundle</th>
+      <th>Product</th><th>Store</th><th>Bundle</th><th>Purchased</th>
       <th>Expires</th><th>Revealed</th><th>State</th><th>Hidden</th>
     </tr></thead><tbody>${rows.map((r) => `<tr class="key-${r.state}${
       r.hidden_at ? " key-is-hidden" : ""}">
@@ -135,6 +135,7 @@ function renderKeys() {
             r.near_match.score.toFixed(2)})?</span>` : ""}</td>
       <td>${esc(r.key_type_label || "")}</td>
       <td>${esc(r.bundle || "")}</td>
+      <td class="purchase-date">${esc(r.purchased_at || "")}</td>
       <td>${esc(keyWhen(r))}</td>
       <td>${r.revealed ? "yes" : "no"}</td>
       <td>${esc((KEY_STATES.find((s) => s.state === r.state) || {}).label

@@ -1439,7 +1439,7 @@ _KEY_PAYLOAD = """{
      key_id: "ent-verdantreach", store: "uplay", key_type_label: "uplay",
      bundle: "Humble Game Bundle: Key Vault",
      expires: null, expired: false, days_left: null, revealed: false,
-     state: "uncheckable", hidden_at: null, near_match: null},
+     state: "uncheckable", purchased_at: "2023-05-06", hidden_at: null, near_match: null},
     {product: "Cinder Vale", machine_name: "cindervale_ex",
      key_id: "ent-cindervale", store: "steam", key_type_label: "steam",
      bundle: "Humble Game Bundle: Key Vault",
@@ -1671,11 +1671,9 @@ def test_the_table_offers_hide_and_unhide():
 
 
 
-def test_the_key_table_has_no_purchased_column_and_no_bundle_link():
-    # Humble's library carries no order date or order link since the
-    # 2026-11 redesign, so neither is shown for any key.
+def test_the_key_table_has_no_bundle_link():
+    # Humble's library carries no order link since the 2026-11 redesign.
     html = _with_keys('(app.renderKeys(), dom.writes["#keys-panel"])')
-    assert "<th>Purchased</th>" not in html
     assert "Humble Game Bundle: Expiring Keys" in html
     assert "tag-link" not in html and "<a " not in html
 
@@ -5064,7 +5062,8 @@ def test_a_bundle_tag_filters_the_library_by_that_bundle():
     assert got == {"chips": ["Bundle One"], "ids": [1]}
 
 
-def test_a_saved_first_purchased_column_is_ignored():
+def test_a_saved_first_purchased_column_is_kept():
+    # A selection saved before the 2026-11 redesign works again.
     got = eval_js(
         """(async () => {
              app.setStored("hc-export-columns",
@@ -5072,4 +5071,67 @@ def test_a_saved_first_purchased_column_is_ignored():
              app.loadColumnSelection();
              return app.getExportColumns();
            })()""")
-    assert got == ["title", "bundles"]
+    assert got == ["title", "first_purchased", "bundles"]
+
+
+# -- Purchase dates ------------------------------------------------------
+
+
+def test_sort_by_purchase_date_keeps_blanks_last_both_ways():
+    # An unknown date is not the oldest one, and not the newest either.
+    catalog = [_item(id=1, name="Beta", first_purchased="2020-01-01"),
+               _item(id=2, name="Alpha", first_purchased=None),
+               _item(id=3, name="Gamma", first_purchased="2019-01-01")]
+    assert _sorted_names(catalog, "first_purchased", asc=True) == [
+        "Gamma", "Beta", "Alpha"]
+    assert _sorted_names(catalog, "first_purchased", asc=False) == [
+        "Beta", "Gamma", "Alpha"]
+
+
+def _cells(row_html):
+    return re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.S)
+
+
+def _library_headers():
+    html = (Path(__file__).parent.parent / "humble_catalog" / "webapp"
+            / "static" / "index.html").read_text(encoding="utf-8")
+    head = re.search(r'<table id="catalog".*?<thead>(.*?)</thead>', html, re.S).group(1)
+    return re.findall(r"<th[^>]*>.*?</th>", head, re.S)
+
+
+def test_the_library_row_shows_the_purchase_date_under_its_header():
+    headers = _library_headers()
+    at = next(n for n, th in enumerate(headers) if "First purchased" in th)
+    assert 'data-sort="first_purchased"' in headers[at]
+    assert 'data-sort="bundle"' in headers[at - 1]
+    cells = _cells(_rendered(_item(first_purchased="2019-03-02")))
+    assert len(cells) == len(headers)
+    assert cells[at] == "2019-03-02"
+    assert _cells(_rendered(_item(first_purchased=None)))[at] == ""
+
+
+def test_the_edit_row_keeps_the_purchase_date_in_its_column():
+    html = eval_js("""(() => {
+      app.setItems([%s]);
+      app.setEditing(1, {genre: [], authors: [], narrator: [],
+                         illustrator: [], user_tags: []});
+      app.render();
+      return dom.writes["#catalog tbody"];
+    })()""" % json.dumps(_item(first_purchased="2019-03-02")))
+    assert "edit-save" in html
+    assert re.search(r'<td class="purchase-date">2019-03-02</td>', html)
+    assert len(re.findall(r"<td[ >]", html)) == len(_library_headers())
+
+
+def test_the_keys_table_shows_the_purchase_date_after_the_bundle():
+    html = _with_keys("""(() => {
+      app.setKeyStates(["uncheckable"]);
+      app.renderKeys();
+      const before = dom.writes["#keys-panel"];
+      return before;
+    })()""")
+    headers = re.findall(r"<th[^>]*>(.*?)</th>", html)
+    assert headers[headers.index("Bundle") + 1] == "Purchased"
+    row = re.search(r"<tbody><tr.*?</tr>", html, re.S).group(0)
+    assert len(_cells(row)) == len(headers)
+    assert _cells(row)[headers.index("Purchased")] == "2023-05-06"

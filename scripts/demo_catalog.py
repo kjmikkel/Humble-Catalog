@@ -43,7 +43,7 @@ def _checkout_on_path():
 
 _checkout_on_path()
 
-from humble_catalog import db                         # noqa: E402
+from humble_catalog import db, purchases              # noqa: E402
 from humble_catalog.titles import clean_game_title     # noqa: E402
 from humble_catalog.webapp import create_app           # noqa: E402
 
@@ -53,7 +53,7 @@ PORT = 8099
 DEMO_IMPORTED_AT = "2026-01-01T00:00:00+00:00"
 
 # Short codes for the rows below, and the bundle name each stands for:
-# since schema 14 a bundle is its name, with no order date or link.
+# since schema 14 a bundle is its name, with no order link.
 DEMO_BUNDLES = {
     "bk1": "Humble Book Bundle: Test by Example Press",
     "au1": "Humble Audiobook Bundle: Epic Tales 2020 by Example Audio",
@@ -62,6 +62,11 @@ DEMO_BUNDLES = {
     "kv1": "Humble Game Bundle: Key Vault",
     "ex1": "Humble Game Bundle: Expiring Keys",
 }
+
+# When each was bought. "cm1" and "ex1" are left out on purpose: Humble
+# does not list every order, so a blank date is a state worth seeing.
+DEMO_PURCHASES = {"bk1": "2024-03-02", "au1": "2020-11-15",
+                  "gm1": "2022-07-01", "kv1": "2023-05-06"}
 
 # An imported Steam library, so the Keys panel has a store it can check
 # against. uplay is deliberately absent: a key for a store with no import
@@ -197,10 +202,15 @@ def seed(db_path):
     conn = db.connect(db_path)
     # Child-first, so foreign keys stay satisfied while emptying.
     for table in ("item_bundles", "enrichment", "items", "hidden_keys",
-                  "external_keys", "games", "game_imports", "bundles"):
+                  "external_keys", "games", "game_imports", "bundles",
+                  "purchase_dates"):
         conn.execute(f"DELETE FROM {table}")
     for name in DEMO_BUNDLES.values():
         conn.execute("INSERT INTO bundles (name) VALUES (?)", (name,))
+    purchases.store_lines(conn, [
+        purchases.PurchaseLine(f"demo-{code}",
+                               purchases.name_key(DEMO_BUNDLES[code]), day)
+        for code, day in DEMO_PURCHASES.items()])
     for row in DEMO_ROWS:
         cur = conn.execute(
             "INSERT INTO items (machine_name, name, type, publisher, "

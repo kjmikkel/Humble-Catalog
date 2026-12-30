@@ -138,6 +138,8 @@ function visible() {
       return (matchScores.get(b.id) || 0) - (matchScores.get(a.id) || 0)
           || String(a.name).localeCompare(String(b.name));
     const av = sortValue(a, sortKey), bv = sortValue(b, sortKey);
+    // An unknown date is neither the oldest nor the newest: last both ways.
+    if (sortKey === "first_purchased" && !av !== !bv) return av ? -1 : 1;
     const cmp = typeof av === "number" || typeof bv === "number"
       ? (av || 0) - (bv || 0) : String(av).localeCompare(String(bv));
     return sortAsc ? cmp : -cmp;
@@ -439,7 +441,7 @@ const EXPORT_COLUMNS = [
   "title", "type", "publisher", "authors", "genre", "series",
   "series_number", "narrator", "illustrator", "my_rating",
   "external_rating", "rating_source", "formats", "bundles",
-  "status", "edited", "user_tags", "user_comment",
+  "first_purchased", "status", "edited", "user_tags", "user_comment",
   "read_status",
 ];
 
@@ -454,7 +456,7 @@ const EXPORT_LABELS = {
   genre: "Genre", series: "Series", series_number: "Number in series",
   narrator: "Narrator", illustrator: "Artist", my_rating: "Mine",
   external_rating: "Rating", rating_source: "Rating source",
-  formats: "Formats", bundles: "Bundle",
+  formats: "Formats", bundles: "Bundle", first_purchased: "First purchased",
   status: "Enrichment", edited: "Edited", user_tags: "My tags",
   user_comment: "Notes", read_status: "Status",
 };
@@ -1263,6 +1265,7 @@ function render() {
     <td>${esc(i.publisher)}</td>
     <td>${i.bundles.map(bundleTag)
           .join("")}</td>
+    <td class="purchase-date">${esc(i.first_purchased || "")}</td>
     <td>${i.external_rating ? `${i.external_rating.toFixed(1)} <small>(${
           i.rating_source})</small>` : ""}</td>
     <td class="stars">${stars(i)}</td>
@@ -1281,6 +1284,7 @@ function render() {
     <td>${esc(i.publisher)}</td>
     <td>${i.bundles.map(bundleTag)
           .join("")}</td>
+    <td class="purchase-date">${esc(i.first_purchased || "")}</td>
     <td>${i.external_rating ? `${i.external_rating.toFixed(1)} <small>(${
           i.rating_source})</small>` : ""}</td>
     <td class="stars">${stars(i)}</td>

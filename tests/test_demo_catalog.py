@@ -244,3 +244,12 @@ def test_a_demo_folder_others_can_write_to_is_refused(tmp_path):
     folder.chmod(0o777)
     with pytest.raises(SystemExit, match="not a private folder"):
         demo_catalog.demo_db_path(tmp_path)
+
+
+def test_the_demo_shows_dated_and_undated_items(tmp_path):
+    # An unknown purchase date is a state the viewer has to draw well.
+    dbp = tmp_path / "demo.db"
+    demo_catalog.seed(dbp)
+    demo_catalog.seed(dbp)
+    dates = [i["first_purchased"] for i in db.fetch_items(db.connect(dbp))]
+    assert any(dates) and None in dates

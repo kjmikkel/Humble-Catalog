@@ -389,8 +389,10 @@ input.edit-url { width: 100%; box-sizing: border-box; margin: .2rem 0; }
 #catalog td .tag { max-width: 100%; white-space: normal;
                    box-sizing: border-box; vertical-align: top; }
 #catalog td select, #catalog td .tag-input { max-width: 100%; }
+/* A date never breaks at its hyphens, here or in the Keys table. */
+.purchase-date { white-space: nowrap; }
 /* Floors, in rem, where content cannot shrink: the 40 px cover 3.6, the
-   Status select 7.7, the five stars 4.8. The six text columns get 5.8
+   Status select 7.7, the five stars 4.8, an unbroken date 6.6. The six text columns get 5.8
    (LAYOUT-1, #154): 9ch of a chip's .8rem font is 3.9rem, plus the chip's
    own padding and border (0.8rem) and the cell's padding (1.1rem). Cell
    text, at full size, gets its 9ch inside that too (4.4 + 1.1). A single
@@ -410,6 +412,7 @@ input.edit-url { width: 100%; box-sizing: border-box; margin: .2rem 0; }
 #catalog th[data-sort="narrator"] { width: 5.8rem; }
 #catalog th[data-sort="publisher"] { width: 5.8rem; }
 #catalog th[data-sort="bundle"] { width: 5.8rem; }
+#catalog th[data-sort="first_purchased"] { width: 6.6rem; }
 #catalog th[data-sort="external_rating"] { width: 3.9rem; }
 #catalog th[data-sort="my_rating"] { width: 4.8rem; }
 #catalog th.col-tags { width: 3.4rem; }

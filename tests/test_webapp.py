@@ -154,9 +154,14 @@ def test_the_library_table_gives_name_the_widest_column():
            / "static" / "style.css").read_text(encoding="utf-8")
     assert "table-layout: fixed" in _css_rule(css, "#catalog")
     widths = _library_column_widths(css)
-    # Every one of the 14 headers has a width, or fixed layout splits the
-    # remainder evenly among the unsized ones and the shares mean nothing.
-    assert len(widths) == 14, sorted(widths)
+    # Every header has a width, or fixed layout splits the remainder among
+    # the unsized ones. Compared with the page rather than counted: a new
+    # column once passed a count while its header lay under the next one.
+    html = _index_html()
+    head = html[html.index('<table id="catalog">'):html.index("</thead>")]
+    headers = {sort or cls for sort, cls in re.findall(
+        r'<th (?:data-sort="(\w+)"|class="col-(\w+)")', head)}
+    assert set(widths) == headers
     assert max(widths, key=widths.get) == "name"
     assert widths["bundle"] < widths["name"]
     # No cap on the sum any more: it used to be held inside a 1440 px
@@ -174,6 +179,13 @@ def test_text_columns_are_at_least_nine_characters_wide():
     widths = _library_column_widths(css)
     for column in ("genre", "series", "authors", "narrator", "publisher", "bundle"):
         assert widths[column] >= 5.8, (column, widths[column])
+
+
+def test_a_purchase_date_stays_on_one_line():
+    # "2019-03-02" may otherwise break after a hyphen, in both tables.
+    css = (Path(__file__).parent.parent / "humble_catalog" / "webapp"
+           / "static" / "style.css").read_text(encoding="utf-8")
+    assert "white-space: nowrap" in _css_rule(css, ".purchase-date")
 
 
 def test_every_library_header_has_a_column_hook():

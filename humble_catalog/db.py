@@ -882,6 +882,8 @@ def fetch_items(conn):
         "e.illustrator, e.external_rating, e.rating_source, e.status, "
         "e.source_url, e.pre_edit, e.hand_edited, e.enrich_override "
         "FROM items i JOIN enrichment e ON e.item_id = i.id ORDER BY i.name").fetchall()
+    from humble_catalog import purchases
+    dates = purchases.load(conn)
     out = []
     for r in rows:
         bundles = conn.execute(
@@ -904,6 +906,8 @@ def fetch_items(conn):
         item["re_enriched"] = pre is not None and not hand
         item["override"] = bool(item.pop("enrich_override"))
         item["bundles"] = [dict(b) for b in bundles]
+        item["first_purchased"] = dates.first(
+            [b["name"] for b in bundles], item["name"])
         item["formats"] = sorted({f for row2 in fmts
                                   for f in (row2["formats"] or "").split(",") if f})
         out.append(item)
