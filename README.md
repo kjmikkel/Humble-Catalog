@@ -169,6 +169,9 @@ it, then read it.
   First run opens a normal browser window: log in to HumbleBundle
   (Google + TFA), then close the window when your library is visible.
   Later runs are unattended and only fetch new bundles.
+  It also reads your order history for purchase dates, keeping only what
+  was bought and when. Humble does not list every order, so an item it
+  leaves out has no date.
   (`... -m humble_catalog login` re-opens the login window on its own.)
 - `python -m humble_catalog reparse` - rebuild the catalog
   from the local bundle cache without contacting HumbleBundle: re-applies

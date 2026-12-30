@@ -1,3 +1,4 @@
+import functools
 import json
 import time
 from datetime import datetime, timezone
@@ -5,7 +6,8 @@ from pathlib import Path
 
 import requests
 
-from humble_catalog import covers, db, humble_api, library, outbound, store
+from humble_catalog import (covers, db, humble_api, library, outbound,
+                            purchases, store)
 from humble_catalog.classify import classify
 from humble_catalog.progress import Progress
 from humble_catalog.shapes import as_list, as_mapping, as_text
@@ -32,7 +34,9 @@ def run(db_path="catalog.db", covers_dir="covers", fetch=None, refetch=False,
     # locked". Closing rolls the pending transaction back.
     conn = db.connect(db_path)
     try:
-        fetched = _fetch(fetch or humble_api.fetch_library, allow_login)
+        fetched = _fetch(functools.partial(
+            fetch or humble_api.fetch_library,
+            known_orders=purchases.known_orders(conn)), allow_login)
         entitlements = fetched.entitlements
         library.check_complete(entitlements, fetched.total_docs)
         details = _order_details(conn)
@@ -41,11 +45,19 @@ def run(db_path="catalog.db", covers_dir="covers", fetch=None, refetch=False,
         result = store.store_library(conn, parsed, entitlements,
                                      datetime.now(timezone.utc).isoformat(),
                                      details=details)
+        new_orders = purchases.store_lines(conn, fetched.purchases or [])
+        conn.commit()
         http = _http if _http is not None else _cover_session()
         downloaded = _download_covers(conn, http, covers_dir)
         print(f"Fetched {len(entitlements)} library entries: {result.new_items} "
               f"new items, {result.keys} keys. Left out: "
               f"{_left_out_summary(parsed.left_out)}. Covers downloaded: {downloaded}.")
+        if fetched.purchases_error:
+            print("Purchase dates were not updated: "
+                  f"{fetched.purchases_error}.")
+        elif fetched.purchases is not None:
+            print(f"Purchase dates: {new_orders} new "
+                  f"order{'' if new_orders == 1 else 's'}.")
         if result.unmapped_hides:
             print(f"{result.unmapped_hides} hidden keys could not be matched; "
                   "see the Keys tab.")

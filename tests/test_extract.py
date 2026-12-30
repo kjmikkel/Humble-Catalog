@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 from humble_catalog import covers as covers_mod
-from humble_catalog import db, extract, humble_api, store
+from humble_catalog import db, extract, humble_api, purchases, store
 from humble_catalog.humble_api import LibraryFetch, NotLoggedIn
 from humble_catalog.library import MalformedLibrary
 
@@ -77,13 +77,14 @@ def _keyed(keys=None, content_id="widgetquest_steam"):
 LIBRARY = [_download("saltandsextant_examplepress", "Salt and Sextant"), _keyed()]
 
 
-def _fetcher(entries=LIBRARY, total=None):
+def _fetcher(entries=LIBRARY, total=None, lines=None, error=None):
     calls = []
 
-    def fetch():
-        calls.append(1)
+    def fetch(**kw):
+        calls.append(kw)
         return LibraryFetch(entitlements=[json.loads(json.dumps(e)) for e in entries],
-                            total_docs=len(entries) if total is None else total)
+                            total_docs=len(entries) if total is None else total,
+                            purchases=lines, purchases_error=error)
     fetch.calls = calls
     return fetch
 
@@ -119,7 +120,7 @@ def test_extract_writes_nothing_when_the_set_is_incomplete(tmp_path):
 
 
 def test_extract_writes_nothing_when_a_later_page_fails(tmp_path):
-    def fetch():
+    def fetch(**kw):
         raise NotLoggedIn("library page 3 -> 401")
     with pytest.raises(NotLoggedIn):
         _run(tmp_path, fetch=fetch, allow_login=False)
@@ -133,11 +134,11 @@ def test_extract_logs_in_once_then_retries(tmp_path, monkeypatch):
     good = _fetcher()
     answers = [NotLoggedIn("expired"), None]
 
-    def fetch():
+    def fetch(**kw):
         answer = answers.pop(0)
         if answer:
             raise answer
-        return good()
+        return good(**kw)
     _run(tmp_path, fetch=fetch)
     assert logins == [1]
     assert _count(tmp_path, "items") == 1
@@ -147,7 +148,7 @@ def test_extract_gives_up_when_the_login_did_not_take(tmp_path, monkeypatch):
     logins = []
     monkeypatch.setattr(humble_api, "manual_login", lambda *a, **k: logins.append(1))
 
-    def fetch():
+    def fetch(**kw):
         raise NotLoggedIn("expired")
     with pytest.raises(NotLoggedIn):
         _run(tmp_path, fetch=fetch)
@@ -158,7 +159,7 @@ def test_extract_with_allow_login_false_raises_not_logged_in(tmp_path, monkeypat
     logins = []
     monkeypatch.setattr(humble_api, "manual_login", lambda *a, **k: logins.append(1))
 
-    def fetch():
+    def fetch(**kw):
         raise NotLoggedIn("expired")
     with pytest.raises(NotLoggedIn):
         _run(tmp_path, fetch=fetch, allow_login=False)
@@ -406,3 +407,58 @@ def test_a_rebuild_after_reset_restores_what_the_old_orders_knew(tmp_path):
     assert (app["type"], app["publisher"], app["cover_url"]) == (
         "android", "Example Press", "https://hb.imgix.net/lanternfall.jpg")
     assert (book["type"], book["formats"]) == ("ebook", "epub,pdf")
+
+
+LINE = purchases.PurchaseLine("o1", purchases.name_key(BOOKS), "2026-12-02")
+
+
+def _date(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    try:
+        return purchases.load(conn).first([BOOKS], None)
+    finally:
+        conn.close()
+
+
+def test_extract_stores_the_dates_it_read(tmp_path, capsys):
+    _run(tmp_path, fetch=_fetcher(lines=[LINE]))
+    assert _date(tmp_path) == "2026-12-02"
+    assert "Purchase dates: 1 new order.\n" in capsys.readouterr().out
+    _run(tmp_path, fetch=_fetcher(lines=[]))
+    assert "Purchase dates: 0 new orders.\n" in capsys.readouterr().out
+
+
+def test_extract_passes_the_orders_it_already_knows(tmp_path):
+    _run(tmp_path, fetch=_fetcher(lines=[LINE]))
+    fetch = _fetcher(lines=[])
+    _run(tmp_path, fetch=fetch)
+    assert fetch.calls == [{"known_orders": frozenset({"o1"})}]
+
+
+def test_the_retry_after_a_login_passes_the_known_orders_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(humble_api, "manual_login", lambda *a, **k: None)
+    seen = []
+    good = _fetcher(lines=[])
+
+    def fetch(**kw):
+        seen.append(kw)
+        if len(seen) == 1:
+            raise NotLoggedIn("expired")
+        return good(**kw)
+    _run(tmp_path, fetch=fetch)
+    assert seen == [{"known_orders": frozenset()}] * 2
+
+
+def test_a_failed_order_history_does_not_fail_the_harvest(tmp_path, capsys):
+    _run(tmp_path, fetch=_fetcher(entries=LIBRARY[1:], lines=[LINE]))
+    _run(tmp_path, fetch=_fetcher(error="order page 2 -> 500"))
+    assert _count(tmp_path, "items") == 1
+    assert _date(tmp_path) == "2026-12-02"
+    out = capsys.readouterr().out
+    assert "Purchase dates were not updated: order page 2 -> 500.\n" in out
+
+
+def test_dates_are_not_stored_when_the_library_is_incomplete(tmp_path):
+    with pytest.raises(MalformedLibrary):
+        _run(tmp_path, fetch=_fetcher(total=3, lines=[LINE]))
+    assert _count(tmp_path, "purchase_dates") == 0
