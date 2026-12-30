@@ -141,3 +141,19 @@ def test_an_absurdly_long_reference_is_not_followed():
     key = "x" * 5000
     ref = f"$1:{key}"
     assert rsc.resolve(ref, {"1": {key: "end"}}) == ref
+
+
+def test_a_wide_list_is_refused_before_it_is_copied():
+    # Each list's last element is copied first and leads to the next list,
+    # so every level laid out its whole width for the price of one value.
+    import tracemalloc
+    tbl = {"0" * n + "1": [0] * 50_000 + ["$" + "0" * (n + 1) + "1"]
+           for n in range(60)}
+    tracemalloc.start()
+    try:
+        with pytest.raises(rsc.PayloadTooLarge):
+            rsc.resolve("$1", tbl, [60_000])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 20_000_000

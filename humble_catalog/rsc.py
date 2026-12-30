@@ -43,8 +43,8 @@ class PayloadTooLarge(ValueError):
     """Resolving the payload would take more than BUDGET units of work."""
 
 
-def _spend(budget):
-    budget[0] -= 1
+def _spend(budget, units=1):
+    budget[0] -= units
     if budget[0] < 0:
         raise PayloadTooLarge(
             "the page's data expands past a sane size -- refusing it")
@@ -180,10 +180,15 @@ def resolve(value, tbl, budget=None):
         budget = [BUDGET]
     holder = [None]
     stack = [(value, holder, 0, ())]
+    _spend(budget)
     while stack:
-        _spend(budget)
         node, parent, key, chain = stack.pop()
         node, chain = _target(node, tbl, chain, budget)
+        # A container's values are paid for before they are laid out: paid
+        # one by one as they are copied, a nest of wide lists would fill
+        # memory long before the budget ran out.
+        if isinstance(node, (dict, list)):
+            _spend(budget, len(node))
         if isinstance(node, dict):
             copy = dict.fromkeys(node)
             stack.extend((v, copy, k, chain) for k, v in node.items())
