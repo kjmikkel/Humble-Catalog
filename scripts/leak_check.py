@@ -72,6 +72,10 @@ ALLOWED = {t.lower() for t in [
     # pushed history.
     "Audio Book",
 
+    # Humble's own title for an empty library entry, the same for every
+    # account; library.py skips it by name.
+    "No Content",
+
     # The tool's own subject matter, which the README and the CLI text
     # cannot avoid naming.
     "Humble Bundle", "Humble Music Bundle",
@@ -129,6 +133,46 @@ def is_common_word(term):
     return term.isalpha() and zipf_frequency(term, "en") >= COMMON_ZIPF
 
 
+def _cached_names(conn):
+    """Names in the cached Humble payloads.
+
+    The catalog leaves games, software and unrecognised downloads out, but
+    the owner has them all the same, and only these caches name them.
+    Read loosely: an odd entry must not stop the scan. purchase_dates
+    needs no reading of its own -- it is folded, and its names are here.
+    """
+    def cached(table):
+        for (raw,) in conn.execute(f"SELECT json FROM {table}"):
+            try:
+                entry = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(entry, dict):
+                yield entry
+
+    def inside(entry, field):
+        value = entry.get(field)
+        return value if isinstance(value, dict) else {}
+
+    def names(entries, field):
+        entries = entries if isinstance(entries, list) else []
+        return {e.get(field) for e in entries if isinstance(e, dict)}
+
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    found = set()
+    if "raw_library" in tables:
+        for entry in cached("raw_library"):
+            found |= {entry.get("title"), entry.get("subTitle")}
+            found |= names(inside(entry, "entitlements").get("keys"), "title")
+    if "raw_orders" in tables:
+        for order in cached("raw_orders"):
+            found.add(inside(order, "product").get("human_name"))
+            found |= names(order.get("subproducts"), "human_name")
+            found |= names(inside(order, "tpkd_dict").get("all_tpks"), "human_name")
+    return {name for name in found if isinstance(name, str)}
+
+
 def db_terms(path):
     """Every private term held in the catalog, or none when there is no
     catalog. A fresh clone has no catalog.db, and sqlite3.connect would
@@ -137,7 +181,7 @@ def db_terms(path):
         return set()
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    found = set()
+    found = _cached_names(conn)
     for r in conn.execute("SELECT name FROM items"):
         found.add(r["name"])
     for r in conn.execute("SELECT DISTINCT publisher AS v FROM items WHERE publisher IS NOT NULL"):

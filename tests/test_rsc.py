@@ -114,3 +114,30 @@ def test_a_payload_within_budget_resolves():
 def test_dicts_walks_outermost_first():
     found = list(rsc.dicts([{"a": {"b": 1}}, [{"c": 2}]]))
     assert found == [{"a": {"b": 1}}, {"b": 1}, {"c": 2}]
+
+
+def test_following_a_long_path_counts_against_the_budget():
+    # A value that takes 200 steps to reach is 200 units of work, not one;
+    # otherwise a small page of long paths runs far past the budget.
+    deep = "end"
+    for _ in range(200):
+        deep = {"a": deep}
+    tbl = {"1": deep}
+    ref = "$1" + ":a" * 200
+    assert rsc.resolve(ref, tbl) == "end"
+    with pytest.raises(rsc.PayloadTooLarge):
+        rsc.resolve([ref] * 10, tbl, [500])
+
+
+def test_following_a_chain_of_references_counts_against_the_budget():
+    tbl = {"1": "$2", "2": "$3", "3": "$4", "4": "end"}
+    assert rsc.resolve("$1", tbl) == "end"
+    with pytest.raises(rsc.PayloadTooLarge):
+        rsc.resolve(["$1"] * 10, tbl, [20])
+
+
+def test_an_absurdly_long_reference_is_not_followed():
+    # Matching it costs its whole length each time it is met.
+    key = "x" * 5000
+    ref = f"$1:{key}"
+    assert rsc.resolve(ref, {"1": {key: "end"}}) == ref

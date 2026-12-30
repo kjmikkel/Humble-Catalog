@@ -27,7 +27,10 @@ _REF = re.compile(r"\$([0-9a-f]+)((?::[^:]+)*)\Z")
 # References followed inside one another before giving up. Real pages
 # nest a handful deep; a hostile one could chain without end.
 _MAX_DEPTH = 64
-# Values copied by resolve() for one payload before it refuses. A
+# Longest string read as a reference. Real ones are a few dozen characters;
+# matching one costs its length each time it is met.
+_MAX_REFERENCE = 1_000
+# Values copied and reference steps taken by resolve() for one payload before it refuses. A
 # reference is a pointer, so a few bytes of rows that each name the next
 # twice expand to 2**n values: the page's byte cap does not bound what
 # resolving it builds, this does. A real 425 KB bundle page resolves to a
@@ -37,7 +40,14 @@ _MISSING = object()
 
 
 class PayloadTooLarge(ValueError):
-    """Resolving the payload would build more than BUDGET values."""
+    """Resolving the payload would take more than BUDGET units of work."""
+
+
+def _spend(budget):
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise PayloadTooLarge(
+            "the page's data expands past a sane size -- refusing it")
 
 
 def push_payload(page):
@@ -118,29 +128,35 @@ def _step(node, step):
     return _MISSING
 
 
-def _target(value, tbl, chain):
+def _target(value, tbl, chain, budget):
     """(raw value, chain) that `value` stands for, following references.
 
     `chain` is the references already being followed; meeting one again
     is a cycle and resolves to None, as does a chain past _MAX_DEPTH, a
-    missing row or a path that does not resolve.
+    missing row or a path that does not resolve. Every reference and every
+    step of a path spends from `budget`: they are work, though they copy
+    nothing.
     """
     while isinstance(value, str) and value.startswith("$"):
         if value == "$undefined":
             return None, chain
         if value.startswith("$$"):
             return value[1:], chain
+        if len(value) > _MAX_REFERENCE:
+            return value, chain
         match = _REF.match(value)
         if match is None:
             return value, chain
         if value in chain or len(chain) >= _MAX_DEPTH:
             return None, chain
+        _spend(budget)
         chain = chain + (value,)
         if match.group(1) not in tbl:
             return None, chain
         node = tbl[match.group(1)]
         for step in match.group(2).split(":")[1:]:
-            node, chain = _target(node, tbl, chain)
+            _spend(budget)
+            node, chain = _target(node, tbl, chain, budget)
             node = _step(node, step)
             if node is _MISSING:
                 return None, chain
@@ -156,7 +172,7 @@ def resolve(value, tbl, budget=None):
     which callers read as absent. Iterative, so a tree nested deeper than
     Python's recursion limit copies rather than raises.
 
-    `budget` is a one-item list holding the values still allowed, shared
+    `budget` is a one-item list holding the units of work still allowed, shared
     between calls so a whole payload is bounded rather than each row;
     None starts a fresh BUDGET. Raises PayloadTooLarge when it runs out.
     """
@@ -165,12 +181,9 @@ def resolve(value, tbl, budget=None):
     holder = [None]
     stack = [(value, holder, 0, ())]
     while stack:
-        budget[0] -= 1
-        if budget[0] < 0:
-            raise PayloadTooLarge(
-                "the page's data expands past a sane size -- refusing it")
+        _spend(budget)
         node, parent, key, chain = stack.pop()
-        node, chain = _target(node, tbl, chain)
+        node, chain = _target(node, tbl, chain, budget)
         if isinstance(node, dict):
             copy = dict.fromkeys(node)
             stack.extend((v, copy, k, chain) for k, v in node.items())

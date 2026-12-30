@@ -419,3 +419,25 @@ def test_the_local_exceptions_file_cannot_be_committed():
     assert ignored.returncode == 0
     guard = (root / "scripts" / "check_no_data_tracked.py").read_text(encoding="utf-8")
     assert f'"{lc.LOCAL_ALLOWED}"' in guard
+
+
+def test_owned_things_the_catalog_leaves_out_are_private_terms(tmp_path):
+    # Games and software are owned too, but only the caches name them.
+    import json
+    from humble_catalog import db
+    path = tmp_path / "catalog.db"
+    conn = db.connect(path)
+    conn.execute("INSERT INTO raw_library VALUES ('e1', '2026-01-01', ?)", (
+        json.dumps({"title": "The Hollow Crypt",
+                    "subTitle": "Humble Game Bundle: Samples",
+                    "entitlements": {"keys": [{"title": "Neon Drifter"}, None]}}),))
+    conn.executemany("INSERT INTO raw_orders VALUES (?, '2026-01-01', ?)", [
+        ("k1", json.dumps({"product": {"human_name": "Humble Game Bundle: Key Vault"},
+                           "subproducts": [{"human_name": "Widget Quest"}, 3],
+                           "tpkd_dict": {"all_tpks": [{"human_name": "Glass Meridian"}]}})),
+        ("k2", "not json"), ("k3", "[]")])
+    conn.commit()
+    conn.close()
+    assert lc.db_terms(path) == {
+        "The Hollow Crypt", "Humble Game Bundle: Samples", "Neon Drifter",
+        "Humble Game Bundle: Key Vault", "Widget Quest", "Glass Meridian"}
