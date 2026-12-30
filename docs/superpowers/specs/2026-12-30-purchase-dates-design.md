@@ -8,8 +8,10 @@ to its order. No id does, but names do.
 
 ## Intent
 
-The owner wants purchase dates back: **First purchased** in the Library
-and the export, **Purchased** in the Keys tab, as before the redesign.
+The owner wants purchase dates back: **First purchased** in the export and
+**Purchased** in the Keys tab, as before the redesign, and **First
+purchased** in the Library. The Library table never had that column; the
+earlier spec says it did, and it is new here.
 
 ## What was measured (2026-12-30, counts only)
 
@@ -63,10 +65,12 @@ and the export, **Purchased** in the Keys tab, as before the redesign.
 - **Storage**: a table of `(name key, order id, purchased_at)` for dates
   read from the order history. The order id is only there to recognise
   orders already read. It is preserved by `reset`, like `raw_orders`.
-  Dates from the old cache are derived from `raw_orders`, not copied.
-- **An item's date** is the earliest among its bundles' names and its own
-  title. A title counts only from the order history, where a line can
-  name a single item. **A key's date** is its bundle's, else its title's.
+  Dates from the old cache are copied in once by a schema step: nothing
+  writes `raw_orders` any more, and parsing it on every page load is slow.
+- **An item's date** is the earliest among its bundles' names; only when
+  none of those is dated, its own title's, for a line that names a single
+  item. A title alone can name a different product, so it never overrides
+  a bundle. **A key's date** follows the same rule.
 - **Which date of an order**: `legacyCreatedAt`, else `completedAt`, else
   `createdAt`. Only orders whose `orderState` is `Complete`.
 - **Reading**: newest first, in the same browser window as the library
@@ -76,5 +80,4 @@ and the export, **Purchased** in the Keys tab, as before the redesign.
 
 ## Left to the builder
 
-Whether the old cache's dates are computed on read or kept in a table;
-the summary's wording; where the shared sort for blanks lives.
+The summary's wording; where the shared sort for blanks lives.
