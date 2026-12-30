@@ -680,3 +680,17 @@ def test_a_browser_error_is_reported_by_type_only():
     assert got.purchases is None
     assert "RuntimeError" in got.purchases_error
     assert "secret" not in got.purchases_error
+
+
+@pytest.mark.parametrize("change", [("Complete", "COMPLETE"),
+                                    ('"lineItems": [{', '"lineItems": [], "x": [{')])
+def test_a_history_where_no_order_can_be_read_is_an_error(change):
+    # Final review: a renamed state read as "0 new orders" while dating
+    # was broken, and every run walked the whole history.
+    answers = [_orders_answer(["o1"], 2), _orders_answer(["o2"], 2)]
+    for answer in answers:
+        assert change[0] in answer["text"]
+        answer["text"] = answer["text"].replace(*change)
+    _, got = _with_orders(*answers)
+    assert got.purchases is None
+    assert "no completed order" in got.purchases_error

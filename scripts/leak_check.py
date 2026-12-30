@@ -146,6 +146,13 @@ def db_terms(path):
         found.add(r["v"])
     for r in conn.execute("SELECT DISTINCT name AS v FROM bundles"):
         found.add(r["v"])
+    # A bundle holding only keys has no row in `bundles` since schema 14.
+    for table in ("external_keys", "external_keys_legacy"):
+        columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if "bundle_name" in columns:
+            found.update(r["v"] for r in conn.execute(
+                f"SELECT DISTINCT bundle_name AS v FROM {table} "
+                "WHERE bundle_name IS NOT NULL"))
     for col in ("authors", "narrator", "genre"):
         for r in conn.execute(f"SELECT {col} AS v FROM enrichment WHERE {col} IS NOT NULL"):
             try:

@@ -126,6 +126,25 @@ def _swap_hides(conn, keys=()):
     return unmapped
 
 
+def _forget_departed_keys(conn, fetched_ids):
+    """Empty the keys of cached entries this library no longer has.
+
+    Otherwise a reparse would bring them back. The entry itself stays: an
+    item is never removed when its download goes, so a rebuild after a
+    reset must still find it.
+    """
+    for entry_id, raw in conn.execute(
+            "SELECT entitlement_id, json FROM raw_library").fetchall():
+        if entry_id in fetched_ids:
+            continue
+        entry = json.loads(raw)
+        holds = shapes.as_mapping(entry.get("entitlements"))
+        if holds.get("keys"):
+            entry["entitlements"] = {**holds, "keys": []}
+            conn.execute("UPDATE raw_library SET json=? WHERE entitlement_id=?",
+                         (json.dumps(entry, sort_keys=True), entry_id))
+
+
 def store_library(conn, parsed, entitlements, fetched_at, details=None):
     """Write a parsed library and its raw entitlements, in one transaction.
 
@@ -137,13 +156,16 @@ def store_library(conn, parsed, entitlements, fetched_at, details=None):
     conn.commit()
     try:
         conn.execute("BEGIN")
+        fetched_ids = set()
         for entry in shapes.as_list(entitlements):
             entry = library.strip_entitlement(entry)
+            fetched_ids.add(shapes.as_text(entry.get("id")))
             conn.execute(
                 "INSERT OR REPLACE INTO raw_library (entitlement_id, fetched_at, json) "
                 "VALUES (?,?,?)",
                 (shapes.as_text(entry.get("id")), fetched_at,
                  json.dumps(entry, sort_keys=True)))
+        _forget_departed_keys(conn, fetched_ids)
         details = details or {}
         new_items = sum(_store_item(conn, item, details.get(item.machine_name))
                         for item in parsed.items)

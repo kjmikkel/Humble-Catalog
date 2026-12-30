@@ -371,3 +371,32 @@ def test_no_allowlist_entry_is_one_the_rule_already_covers():
     # the rule.
     redundant = sorted(t for t in lc.ALLOWED if lc.is_common_word(t))
     assert redundant == [], redundant
+
+
+def test_bundles_that_hold_only_keys_are_private_terms(tmp_path):
+    # Final review: since schema 14 a bundle reaches `bundles` only
+    # through an item, so a game bundle's name was never scanned.
+    from humble_catalog import db
+    path = tmp_path / "catalog.db"
+    conn = db.connect(path)
+    conn.execute("INSERT INTO external_keys (entitlement_id, machine_name, "
+                 "bundle_name, human_name, key_type, raw) VALUES "
+                 "('e1', 'm1', 'Humble Game Bundle: Key Vault', 'Neon Drifter', "
+                 "'steam', '{}')")
+    conn.execute("CREATE TABLE external_keys_legacy (gamekey TEXT, bundle_name TEXT)")
+    conn.execute("INSERT INTO external_keys_legacy VALUES "
+                 "('key789', 'Humble Game Bundle: Expiring Keys')")
+    conn.commit()
+    conn.close()
+    assert {"Humble Game Bundle: Key Vault",
+            "Humble Game Bundle: Expiring Keys"} <= lc.db_terms(path)
+
+
+def test_a_catalog_from_before_keys_named_their_bundle_still_scans(tmp_path):
+    import sqlite3
+    from schema13 import SCHEMA
+    path = tmp_path / "catalog.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.close()
+    assert lc.db_terms(path) == set()

@@ -5135,3 +5135,10 @@ def test_the_keys_table_shows_the_purchase_date_after_the_bundle():
     row = re.search(r"<tbody><tr.*?</tr>", html, re.S).group(0)
     assert len(_cells(row)) == len(headers)
     assert _cells(row)[headers.index("Purchased")] == "2023-05-06"
+
+
+def test_the_sign_in_instruction_says_to_wait_for_the_window():
+    # Final review: closing it early loses the sign-in; it closes itself.
+    text = eval_js("app.TAKEOVER_TEXT.login")
+    assert "closes by itself" in text
+    assert "close that window" not in text

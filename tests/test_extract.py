@@ -462,3 +462,18 @@ def test_dates_are_not_stored_when_the_library_is_incomplete(tmp_path):
     with pytest.raises(MalformedLibrary):
         _run(tmp_path, fetch=_fetcher(total=3, lines=[LINE]))
     assert _count(tmp_path, "purchase_dates") == 0
+
+
+def test_a_key_gone_from_the_library_stays_gone_after_a_reparse(tmp_path):
+    # Final review: its cached entry brought it back.
+    other = _keyed(keys=[{"id": "key-ent-2", "title": "Neon Drifter",
+                          "type": "steam"}], content_id="neondrifter_steam")
+    other["id"] = "ent-neon"
+    # A download that has gone too must still be rebuilt after a reset.
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [other]))
+    assert _count(tmp_path, "external_keys") == 2
+    _run(tmp_path, fetch=_fetcher([LIBRARY[1]]))
+    _wipe_items(tmp_path)
+    extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
+    assert _count(tmp_path, "external_keys") == 1
+    assert _count(tmp_path, "items") == 1

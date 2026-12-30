@@ -405,8 +405,8 @@ async function loadBackups() {
 // click -- the arm text on the button is the warning; this is the
 // instruction.
 const TAKEOVER_TEXT = {
-  login: "A browser window is opening. Sign in to HumbleBundle, wait "
-       + "for your library page, then close that window.",
+  login: "A browser window is opening. Sign in to HumbleBundle, then "
+       + "wait: the window closes by itself once your sign-in is saved.",
   reset: "Switch to the terminal window you started the viewer from. "
        + "It asks you to type RESET; anything else cancels and changes "
        + "nothing.",

@@ -274,7 +274,7 @@ def _fetch_orders(page, delay, known):
     page that brings no new order, as the history lists the newest first
     and an order moved over from the old site arrives as a new one.
     """
-    lines, seen = [], set()
+    lines, seen, unread = [], set(), False
     for number in range(1, _MAX_ORDER_PAGES + 1):
         time.sleep(delay)
         answer = as_mapping(page.evaluate(_ORDERS_JS, number))
@@ -289,9 +289,17 @@ def _fetch_orders(page, delay, known):
         lines.extend(line for line in found if line.order_id not in known | seen)
         # An empty set is a page of unfinished orders, which says nothing
         # about the pages after it.
-        if number >= pages or (ids and ids <= known):
+        if ids and ids <= known:
             return lines
         seen |= ids
+        unread = unread or bool(orders)
+        if number >= pages:
+            # Orders, but not one completed with a line: a renamed state
+            # looks like this, and must not read as "nothing new".
+            if unread and not seen:
+                raise MalformedOrders("no completed order with a line; "
+                                      "Humble may have changed the page")
+            return lines
     raise MalformedOrders(f"more than {_MAX_ORDER_PAGES} order pages")
 
 

@@ -167,8 +167,10 @@ it, then read it.
   when you want one step on its own.
 - `python -m humble_catalog extract` - fetch your library.
   First run opens a normal browser window: log in to HumbleBundle
-  (Google + TFA), then close the window when your library is visible.
-  Later runs are unattended and only fetch new bundles.
+  (Google + TFA), then wait. The window closes by itself once your
+  sign-in is saved; closing it earlier loses the sign-in.
+  Later runs need nothing from you: a browser window opens, reads the
+  whole library and closes again.
   It also reads your order history for purchase dates, keeping only what
   was bought and when. Humble does not list every order, so an item it
   leaves out has no date.
