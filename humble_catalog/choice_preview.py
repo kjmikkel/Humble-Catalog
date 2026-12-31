@@ -5,7 +5,7 @@ question the owner asks before buying, not a fact about the library.
 
 Split at the network seam -- fetch_choice() does the HTTP, preview() is
 pure -- so every counting rule is testable from a committed fixture with
-no network and no Humble session. Same split, and same reason, as
+no network. Same split, and same reason, as
 bundle_preview and harvest.
 
 Unlike a bundle, a Choice month cannot be read exactly. A bundle re-sells
@@ -15,25 +15,24 @@ collide with anything already stored -- measured during design: zero of
 nine offered games matched by any id the blob carries. Ownership is
 therefore decided by TITLE, and the report says so out loud.
 """
-import json
+import calendar
 import re
 import sys
 
-from humble_catalog import (bundle_preview, db, humble_api, import_games,
-                            shapes, stats)
+from humble_catalog import (bundle_preview, db, import_games, shapes, stats,
+                            url_import)
 from humble_catalog.game_match import (classify_game, keyed_games,
                                        owned_games, prepare_pool)
 
-HUB_PATH = "/membership/home"
-_HUB = re.compile(
-    r'<script id="webpack-subscriber-hub-data" type="application/json">'
-    r'(.*?)</script>', re.S)
+# The public page, which needs no login: since the 2026-11 redesign it
+# carries the whole month (measured 2026-12-31).
+CHOICE_URL = f"https://www.{bundle_preview.HOST}/membership"
+_MONTH_BUTTON = re.compile(r"Get (\w+)['\u2019]s Games", re.I)
+_PRICE_BLURB = re.compile(r"Humble Choice\b.*\$(\d+(?:\.\d+)?) per month")
 
-# Delivery methods that are not storefronts. `other-key` means a key
-# redeemed somewhere that is not a store account at all, so no importer
-# can ever exist for it -- and the unimported-store warning's whole
-# content is "go import that store".
-NON_STORES = frozenset({"other-key"})
+# Delivery methods that are not storefronts, so the unimported-store
+# warning, whose whole content is "go import that store", skips them.
+NON_STORES = bundle_preview.NO_ACCOUNT
 
 
 def delivery_stores(game):
@@ -66,44 +65,73 @@ def _month(hub):
     return opts, shapes.as_mapping(opts.get("contentChoiceData"))
 
 
-def fetch_choice(client=None):
-    """The subscriber-hub blob for the current Choice month.
+def _as_hub(nodes):
+    """The redesigned page's month, in the hub shape preview() reads.
 
-    NEVER logs in interactively. Given no client it builds one from the
-    saved cookies and checks the session; a stale one raises NotLoggedIn.
-    That is what makes this safe to call from a web request, where
-    manual_login's proc.wait() would hang the thread on a browser window
-    the server cannot see.
+    An adapter, like bundle_preview._as_bundle_data and for the same
+    reason: preview()'s counting rules and their tests are the spec.
 
-    The session is checked BEFORE the page is fetched, because a
-    signed-out /membership answers 200 with a marketing shell carrying no
-    blob -- indistinguishable from a month with nothing on offer. The two
-    need different answers: one is fixed by logging in, the other is not.
+    None when no node holds the month's products. The month's name comes
+    from the page's own button and the price from its description; the
+    month in that description is ignored, as it was a month behind the
+    games when measured. Neither is needed to count, so a page without
+    them still gives a report.
     """
-    if client is None:
-        client = humble_api.HumbleClient(humble_api.get_cookies())
-    if not client.logged_in():
-        raise humble_api.NotLoggedIn("no usable HumbleBundle session")
-    match = _HUB.search(client.get_page(HUB_PATH))
-    if not match:
-        raise ValueError(
-            "no Humble Choice data on that page -- the subscriber hub did "
-            "not carry its blob")
-    hub = shapes.as_mapping(json.loads(match.group(1)))
+    products = month = price = None
+    for node in nodes:
+        if products is None and isinstance(node.get("subscriptionProducts"), list):
+            products = node["subscriptionProducts"]
+        button = _MONTH_BUTTON.match(shapes.as_text(node.get("label")) or "")
+        if month is None and button and button[1].title() in calendar.month_name:
+            month = button[1].title()
+        blurb = _PRICE_BLURB.search(shapes.as_text(node.get("content")) or "")
+        if price is None and blurb:
+            price = float(blurb[1])
+    if products is None:
+        return None
+    games, extras = {}, []
+    for product in products:
+        product = shapes.as_mapping(product)
+        product_id = shapes.as_text(product.get("id"))
+        if product.get("productType") != "humble-choice" or not product_id:
+            continue
+        title = shapes.as_text(product.get("title")) or product_id
+        methods = shapes.text_list(product.get("deliveryMethods")) or []
+        if methods and set(methods) <= NON_STORES:
+            # A subscription or voucher: a key for no store account.
+            extras.append({"machine_name": product_id, "human_name": title})
+        else:
+            games[product_id] = {"title": title, "delivery_methods": methods}
+    return {
+        "baseSubscriptionPrice|money": {"amount": price, "currency": "USD"},
+        "contentChoiceOptions": {
+            "title": month,
+            "contentChoiceData": {"game_data": games, "extras": extras}}}
+
+
+def fetch_choice(http=None):
+    """The current Choice month, read from Humble's public page.
+
+    Logged out, through the same guarded fetch as a bundle page. Raises
+    ValueError for a page without a month; network errors propagate.
+    """
+    page = url_import._read_capped(url_import._fetch_html(CHOICE_URL, http),
+                                   limit=bundle_preview.MAX_PAGE_BYTES)
+    hub = _as_hub(bundle_preview._dicts(page))
+    if hub is None:
+        raise ValueError("no Humble Choice data on that page -- Humble may "
+                         "have changed it")
     _opts, month = _month(hub)
-    if not month:
-        raise ValueError(
-            "no Humble Choice month on offer -- this account may not have "
-            "an active membership")
+    if not month["game_data"]:
+        raise ValueError("no Humble Choice games on that page -- there may be "
+                         "no month on offer, or Humble may have changed it")
     return hub
 
 
 def preview(conn, hub):
-    """The ownership report for one parsed subscriber-hub blob.
+    """The ownership report for one month, as fetch_choice returns it.
 
-    Pure: no network, no writes. `hub` is what fetch_choice returns -- the
-    whole blob, not the month, because the price sits at its top level and
-    the month does not carry it.
+    Pure: no network, no writes.
 
     Every game gets exactly one verdict. `possible` is the band where the
     tool declines to guess and is counted as NEITHER owned nor new: the
@@ -160,7 +188,6 @@ def preview(conn, hub):
             # nothing about a missing importer.
             unmatched_stores |= delivery_stores(entry)
 
-    state = shapes.as_mapping(opts.get("contentChoiceState"))
     libraries = import_games.imported_stores(conn)
     money = shapes.as_mapping(hub.get("baseSubscriptionPrice|money"))
     title = shapes.as_text(opts.get("title"))
@@ -169,7 +196,7 @@ def preview(conn, hub):
         # as_number, not a bare get: the amount is formatted with `:.2f`
         # downstream, so a string here must raise at the read that
         # accepted it rather than inside the report.
-        "price": shapes.as_number(money.get("amount")) or 0.0,
+        "price": shapes.as_number(money.get("amount")),   # None: not shown
         "currency": shapes.as_text(money.get("currency")) or "USD",
         "total": len(offered),
         "owned": len(owned_items),
@@ -194,11 +221,6 @@ def preview(conn, hub):
              or shapes.as_text(shapes.as_mapping(extra).get("machine_name"))
              or "")
             for extra in shapes.as_list(month.get("extras"))),
-        # Whether this month's picks have already been made. bool() rather
-        # than a shape assertion: Humble has shipped this as a list, and
-        # emptiness is the only property being asked about.
-        "claimed": bool(shapes.as_mapping(state.get("initial")
-                                          ).get("choices_made")),
         "libraries": libraries,
         # A store this month delivers on that has never been imported and
         # still has a game nothing accounted for. That game was counted as
@@ -227,15 +249,13 @@ def format_report(report, encoding="utf-8"):
     except (UnicodeEncodeError, LookupError):
         symbol = report["currency"] + " "
     noun = "game" if report["total"] == 1 else "games"
-    lines = [f"{report['name']}   {symbol}{report['price']:.2f}   "
+    price = ("price not shown" if report["price"] is None
+             else f"{symbol}{report['price']:.2f}")
+    lines = [f"{report['name']}   {price}   "
              f"{report['total']} {noun}",
              f"  owned {report['owned']}    possible {report['possible']}"
              f"    new {report['new']}",
              ""]
-    if report["claimed"]:
-        # Stated, not acted on: the counts are the same either way, but a
-        # month already claimed is not a month to decide about.
-        lines += ["  You have already made your picks for this month.", ""]
 
     def block(heading, items):
         # Omitted entirely when empty, so a month owned outright prints as
@@ -286,7 +306,7 @@ def format_report(report, encoding="utf-8"):
         lines.append(f"  WARNING: this month delivers on '{store}', which has "
                      f"never been imported -- its unmatched games are counted "
                      f"as new by default.")
-    if report["unimported_stores"]:
+    if import_games.IMPORTABLE & set(report["unimported_stores"]):
         lines.append("  Run `python -m humble_catalog import-games` first.")
     # Degraded at the CLI boundary only: the web route keeps the symbol,
     # and the game names are arbitrary data that may hold anything.
@@ -294,12 +314,8 @@ def format_report(report, encoding="utf-8"):
 
 
 def run():
-    """Log in if needed, fetch, count, and print. The `choice` entry point."""
-    # ensure_login, not fetch_choice's own check: this is the surface where
-    # a human and a terminal are present, so an expired session is a prompt
-    # rather than an error. The web route does the opposite, deliberately.
-    client = humble_api.ensure_login()
-    hub = fetch_choice(client)
+    """Fetch, count, and print. The `choice` entry point."""
+    hub = fetch_choice()
     conn = db.connect()
     try:
         report = preview(conn, hub)

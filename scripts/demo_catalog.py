@@ -43,7 +43,7 @@ def _checkout_on_path():
 
 _checkout_on_path()
 
-from humble_catalog import db                         # noqa: E402
+from humble_catalog import db, purchases              # noqa: E402
 from humble_catalog.titles import clean_game_title     # noqa: E402
 from humble_catalog.webapp import create_app           # noqa: E402
 
@@ -52,15 +52,21 @@ PORT = 8099
 # The date the demo's one game-library import claims to have run.
 DEMO_IMPORTED_AT = "2026-01-01T00:00:00+00:00"
 
-DEMO_BUNDLES = [
-    ("bk1", "Humble Book Bundle: Test by Example Press", "2020-03-02"),
-    ("au1", "Humble Audiobook Bundle: Epic Tales 2020 by Example Audio",
-     "2021-06-14"),
-    ("cm1", "Humble Comics Bundle: Shadow Hound", "2022-01-09"),
-    ("gm1", "Humble Game Bundle: Samples", "2023-08-21"),
-    ("kv1", "Humble Game Bundle: Key Vault", "2024-01-02"),
-    ("ex1", "Humble Game Bundle: Expiring Keys", "2024-05-06"),
-]
+# Short codes for the rows below, and the bundle name each stands for:
+# since schema 14 a bundle is its name, with no order link.
+DEMO_BUNDLES = {
+    "bk1": "Humble Book Bundle: Test by Example Press",
+    "au1": "Humble Audiobook Bundle: Epic Tales 2020 by Example Audio",
+    "cm1": "Humble Comics Bundle: Shadow Hound",
+    "gm1": "Humble Game Bundle: Samples",
+    "kv1": "Humble Game Bundle: Key Vault",
+    "ex1": "Humble Game Bundle: Expiring Keys",
+}
+
+# When each was bought. "cm1" and "ex1" are left out on purpose: Humble
+# does not list every order, so a blank date is a state worth seeing.
+DEMO_PURCHASES = {"bk1": "2024-03-02", "au1": "2020-11-15",
+                  "gm1": "2022-07-01", "kv1": "2023-05-06"}
 
 # An imported Steam library, so the Keys panel has a store it can check
 # against. uplay is deliberately absent: a key for a store with no import
@@ -81,8 +87,8 @@ DEMO_GAMES = [
 #   Widget Quest         in the library          -> matched (counted only)
 #   Starfall Rally Turbo near Starfall Rally     -> uncertain
 #   Cinder Vale          steam, no match         -> unredeemed, and hidden
-#   Amber Hollow         live expiry_date        -> unredeemed, expiring
-#   Glass Meridian       expiry_date long past   -> unredeemed, expired
+#   Amber Hollow         live expiry             -> unredeemed, expiring
+#   Glass Meridian       expiry long past        -> unredeemed, expired
 #   Verdant Reach        uplay, never imported   -> uncheckable
 DEMO_KEYS = [
     ("kv1", "widgetquest_steam", "Widget Quest", "steam", {}),
@@ -90,14 +96,14 @@ DEMO_KEYS = [
     ("kv1", "cindervale_steam", "Cinder Vale", "steam", {}),
     ("kv1", "verdantreach_uplay", "Verdant Reach", "uplay", {}),
     ("ex1", "amberhollow_steam", "Amber Hollow", "steam",
-     {"expiry_date": "2099-08-11T00:00:00"}),
+     {"redemptionExpiryDate": "2099-08-11T00:00:00"}),
     ("ex1", "glassmeridian_steam", "Glass Meridian", "steam",
-     {"expiry_date": "2020-02-29T00:00:00"}),
+     {"redemptionExpiryDate": "2020-02-29T00:00:00"}),
 ]
 
-# (gamekey, machine_name) of the one key the owner has marked resolved,
+# (machine_name, hidden_at) of the one key the owner has marked resolved,
 # so the Hidden chip is not permanently empty.
-DEMO_HIDDEN = [("kv1", "cindervale_steam", "2026-07-31T00:00:00+00:00")]
+DEMO_HIDDEN = [("cindervale_steam", "2026-07-31T00:00:00+00:00")]
 
 # A spread chosen to light up the viewer's surfaces, not just one
 # feature: every type, a same-type duplicate pair for the Duplicates
@@ -182,6 +188,11 @@ for _row in DEMO_ROWS:
 COVERS_DIR = Path(__file__).resolve().parent / "demo_covers"
 
 
+def demo_key_id(machine_name):
+    """The invented entitlement id of a demo key."""
+    return f"demo-{machine_name}"
+
+
 def seed(db_path):
     """Build a demo catalog at `db_path`, replacing any existing rows.
 
@@ -191,13 +202,15 @@ def seed(db_path):
     conn = db.connect(db_path)
     # Child-first, so foreign keys stay satisfied while emptying.
     for table in ("item_bundles", "enrichment", "items", "hidden_keys",
-                  "external_keys", "games", "game_imports", "bundles"):
+                  "external_keys", "games", "game_imports", "bundles",
+                  "purchase_dates"):
         conn.execute(f"DELETE FROM {table}")
-    for gamekey, name, purchased in DEMO_BUNDLES:
-        conn.execute(
-            "INSERT INTO bundles (gamekey, name, url, purchased_at) "
-            "VALUES (?,?,?,?)",
-            (gamekey, name, f"https://example.invalid/{gamekey}", purchased))
+    for name in DEMO_BUNDLES.values():
+        conn.execute("INSERT INTO bundles (name) VALUES (?)", (name,))
+    purchases.store_lines(conn, [
+        purchases.PurchaseLine(f"demo-{code}",
+                               purchases.name_key(DEMO_BUNDLES[code]), day)
+        for code, day in DEMO_PURCHASES.items()])
     for row in DEMO_ROWS:
         cur = conn.execute(
             "INSERT INTO items (machine_name, name, type, publisher, "
@@ -211,8 +224,9 @@ def seed(db_path):
              # the files actually sit in.
              f"covers/{row['mn']}.svg" if row.get("cover") else None))
         item_id = cur.lastrowid
-        conn.execute("INSERT INTO item_bundles (item_id, gamekey) VALUES (?,?)",
-                     (item_id, row["bundle"]))
+        conn.execute(
+            "INSERT INTO item_bundles (item_id, bundle_name) VALUES (?,?)",
+            (item_id, DEMO_BUNDLES[row["bundle"]]))
         conn.execute(
             "INSERT INTO enrichment (item_id, genre, series, series_number, "
             "authors, narrator, illustrator, status, candidates) "
@@ -237,15 +251,18 @@ def seed(db_path):
         "INSERT INTO game_imports (store, imported_at, count, source) "
         "VALUES (?,?,?,?)",
         ("steam", DEMO_IMPORTED_AT, len(DEMO_GAMES), "demo"))
-    for gamekey, machine_name, human_name, key_type, raw in DEMO_KEYS:
+    for bundle, machine_name, human_name, key_type, raw in DEMO_KEYS:
         conn.execute(
-            "INSERT INTO external_keys (gamekey, machine_name, human_name, "
-            "key_type, raw) VALUES (?,?,?,?,?)",
-            (gamekey, machine_name, human_name, key_type, json.dumps(raw)))
-    for gamekey, machine_name, hidden_at in DEMO_HIDDEN:
+            "INSERT INTO external_keys (entitlement_id, machine_name, "
+            "bundle_name, human_name, key_type, raw) VALUES (?,?,?,?,?,?)",
+            (demo_key_id(machine_name), machine_name, DEMO_BUNDLES[bundle],
+             human_name, key_type,
+             json.dumps({"title": human_name, "type": key_type,
+                         "revealed": False, **raw})))
+    for machine_name, hidden_at in DEMO_HIDDEN:
         conn.execute(
-            "INSERT INTO hidden_keys (gamekey, machine_name, hidden_at) "
-            "VALUES (?,?,?)", (gamekey, machine_name, hidden_at))
+            "INSERT INTO hidden_keys (entitlement_id, hidden_at) VALUES (?,?)",
+            (demo_key_id(machine_name), hidden_at))
     conn.commit()
     conn.close()
 

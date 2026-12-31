@@ -31,6 +31,7 @@ HEROIC_STORES = {
     "nile_library.json": "amazon",
     "zoom-library.json": "zoom",
 }
+IMPORTABLE = frozenset(HEROIC_STORES.values()) | {"steam"}
 
 
 def heroic_root():

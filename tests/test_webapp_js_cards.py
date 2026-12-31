@@ -43,8 +43,8 @@ def test_the_title_is_the_button_and_holds_no_link():
     assert 'aria-label="Edit Harbor Lights"' in button.group(0)
     assert 'data-open="7"' in button.group(0)
     assert "<a " not in button.group(1)
-    # The link is still on the card, as a sibling of the button.
-    assert 'class="card-link" href="https://www.humblebundle.com/downloads?key=k1"' in html
+    # The bundle is still on the card, as a sibling of the button.
+    assert 'class="card-link bundle-filter" data-bundle="Bundle One"' in html
 
 
 def test_a_revealed_card_marks_its_button_not_the_card():
@@ -57,7 +57,7 @@ def test_a_revealed_card_marks_its_button_not_the_card():
 
 def test_the_lan_card_keeps_a_plain_title_and_the_row_marker():
     html = _card(read_only=True, mark="() => ' data-revealed tabindex=\"-1\"'")
-    assert "<button" not in html
+    assert "card-open" not in html
     assert '<strong class="card-title">' in html
     assert 'data-revealed tabindex="-1"' in re.search(r"<article[^>]*>", html).group(0)
 

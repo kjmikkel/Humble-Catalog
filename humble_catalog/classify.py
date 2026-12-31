@@ -11,7 +11,8 @@ _COMIC_FORMATS = {"cbz", "cbr"}
 _TRAILING_AUDIO = re.compile(r"\(\s*audio\s*\)\s*$", re.IGNORECASE)
 
 def classify(bundle_name, platforms, formats, item_name=""):
-    """Classify a HumbleBundle item as android / ebook / audiobook / comic / music.
+    """Classify a HumbleBundle item as android / ebook / audiobook / comic / music
+    / video.
 
     Android wins outright: a game shipping an APK plus soundtrack is a game,
     not music, and a game bundled with a PDF manual is a game, not an ebook.
@@ -28,6 +29,8 @@ def classify(bundle_name, platforms, formats, item_name=""):
                 or _TRAILING_AUDIO.search(item_name):
             return "audiobook"
         return "music"
+    if "video" in platforms and "ebook" not in platforms:
+        return "video"
     if any(h in lowered_bundle for h in _COMIC_BUNDLE_HINTS) or (formats & _COMIC_FORMATS):
         return "comic"
     return "ebook"

@@ -1,9 +1,19 @@
-from humble_catalog import db, reset
-from humble_catalog.store import store_order
+from humble_catalog import db, library, reset, store
+
+# The library entry a rebuild after reset re-reads from raw_library.
+_REBUILD = [{"id": "ent-1", "contentId": "cooltower_android",
+             "title": "Cool Tower Defense", "subTitle": "B",
+             "type": "download_drm_free",
+             "entitlements": {"keys": [], "downloads": []}}]
+
+
+def _rebuild(conn):
+    parsed = library.parse_library(_REBUILD, frozenset({"cooltower_android"}))
+    store.store_library(conn, parsed, _REBUILD, "2026-11-22T00:00:00")
 
 
 def _seed(conn):
-    conn.execute("INSERT INTO bundles VALUES ('k','B','http://b',NULL)")
+    conn.execute("INSERT INTO bundles VALUES ('B')")
     conn.execute("INSERT INTO raw_orders (gamekey, fetched_at, json) "
                  "VALUES ('k','2021-01-01T00:00:00','{}')")
     conn.execute("INSERT INTO source_cache (source, query, fetched_at, json) "
@@ -15,7 +25,7 @@ def _seed(conn):
     item_id = cur.lastrowid
     conn.execute("INSERT INTO enrichment (item_id, status) VALUES (?, 'matched')",
                  (item_id,))
-    conn.execute("INSERT INTO item_bundles VALUES (?, 'k')", (item_id,))
+    conn.execute("INSERT INTO item_bundles VALUES (?, 'B')", (item_id,))
     conn.execute("INSERT INTO downloads (item_id, kind, url, formats) "
                  "VALUES (?, 'humble', 'http://d', 'epub')", (item_id,))
     conn.commit()
@@ -37,6 +47,16 @@ def test_reset_wipes_derived_but_preserves_caches(tmp_path):
     assert conn.execute("SELECT COUNT(*) c FROM source_cache").fetchone()["c"] == 1
 
 
+def test_a_reset_keeps_purchase_dates(tmp_path, capsys):
+    # Order history dates cost a read of every page to get back.
+    conn = db.connect(tmp_path / "t.db")
+    _seed(conn)
+    conn.execute("INSERT INTO purchase_dates VALUES ('o1', 'b', '2019-03-02')")
+    reset.run(_conn=conn, _input=lambda prompt: "RESET")
+    assert conn.execute("SELECT COUNT(*) c FROM purchase_dates").fetchone()["c"] == 1
+    assert "purchase_dates" in capsys.readouterr().out
+
+
 def test_reset_snapshots_user_data(tmp_path):
     conn = db.connect(tmp_path / "t.db")
     _seed(conn)
@@ -52,22 +72,9 @@ def test_reset_roundtrip_restores_user_data(tmp_path):
     conn = db.connect(tmp_path / "t.db")
     _seed(conn)
     reset.run(_conn=conn, _input=lambda prompt: "RESET")
-    raw = {"gamekey": "k", "product": {"human_name": "B"},
-           "subproducts": [{"machine_name": "cooltower_android",
-                            "human_name": "Cool Tower Defense",
-                            "downloads": [{"platform": "android",
-                                           "download_struct": [{"name": "APK"}]}]}]}
-    store_order(conn, raw)
+    _rebuild(conn)
     item = conn.execute("SELECT my_rating, user_comment FROM items").fetchone()
     assert item["my_rating"] == 5 and item["user_comment"] == "Gift."
-
-
-_REBUILD_ORDER = {
-    "gamekey": "k", "product": {"human_name": "B"},
-    "subproducts": [{"machine_name": "cooltower_android",
-                     "human_name": "Cool Tower Defense",
-                     "downloads": [{"platform": "android",
-                                    "download_struct": [{"name": "APK"}]}]}]}
 
 
 def test_read_status_survives_reset_and_rebuild(tmp_path):
@@ -77,7 +84,7 @@ def test_read_status_survives_reset_and_rebuild(tmp_path):
     conn.commit()
     reset.run(_conn=conn, _input=lambda prompt: "RESET")
     assert conn.execute("SELECT COUNT(*) c FROM items").fetchone()["c"] == 0
-    store_order(conn, _REBUILD_ORDER)
+    _rebuild(conn)
     restored = conn.execute("SELECT read_status FROM items "
                             "WHERE machine_name='cooltower_android'").fetchone()
     assert restored["read_status"] == "reading"
@@ -87,7 +94,7 @@ def test_default_unread_round_trips_through_reset(tmp_path):
     conn = db.connect(tmp_path / "t.db")
     _seed(conn)   # read_status left at its 'unread' default
     reset.run(_conn=conn, _input=lambda prompt: "RESET")
-    store_order(conn, _REBUILD_ORDER)
+    _rebuild(conn)
     statuses = {r["read_status"] for r in conn.execute("SELECT read_status FROM items")}
     assert statuses == {"unread"}
 
@@ -160,20 +167,27 @@ def test_reset_keeps_hidden_keys_but_wipes_external_ones(tmp_path):
     # rebuild re-derives the pairs from data still on disk; this cannot,
     # so wiping it would refill the report with rows already resolved.
     conn = db.connect(tmp_path / "t.db")
-    conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                 "('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789')")
     conn.execute("INSERT INTO external_keys "
-                 "(gamekey, machine_name, human_name, key_type, raw) "
-                 "VALUES ('kv789', 'twinlantern_steam', 'Twin Lantern', "
-                 "'steam', '{}')")
-    conn.execute("INSERT INTO hidden_keys (gamekey, machine_name, hidden_at) "
-                 "VALUES ('kv789', 'twinlantern_steam', "
-                 "'2026-07-31T00:00:00+00:00')")
+                 "(entitlement_id, machine_name, bundle_name, human_name, "
+                 "key_type, raw) VALUES ('ent-1', 'twinlantern_steam', "
+                 "'Humble Game Bundle: Key Vault', 'Twin Lantern', 'steam', '{}')")
+    conn.execute("INSERT INTO hidden_keys (entitlement_id, hidden_at) "
+                 "VALUES ('ent-1', '2026-07-31T00:00:00+00:00')")
     conn.commit()
     reset.run(_conn=conn, _input=lambda _prompt: "RESET")
     assert conn.execute(
         "SELECT COUNT(*) c FROM external_keys").fetchone()["c"] == 0
     assert conn.execute(
         "SELECT COUNT(*) c FROM hidden_keys").fetchone()["c"] == 1
+    conn.close()
+
+
+def test_reset_drops_the_legacy_keys_the_migration_kept(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    conn.execute("CREATE TABLE external_keys_legacy (gamekey TEXT, "
+                 "machine_name TEXT, bundle_name TEXT, human_name TEXT, "
+                 "key_type TEXT, raw TEXT)")
+    conn.commit()
+    reset.run(_conn=conn, _input=lambda _prompt: "RESET")
+    assert db.keys_table(conn) == "external_keys"
     conn.close()

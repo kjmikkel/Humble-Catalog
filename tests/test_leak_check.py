@@ -371,3 +371,73 @@ def test_no_allowlist_entry_is_one_the_rule_already_covers():
     # the rule.
     redundant = sorted(t for t in lc.ALLOWED if lc.is_common_word(t))
     assert redundant == [], redundant
+
+
+def test_bundles_that_hold_only_keys_are_private_terms(tmp_path):
+    # Final review: since schema 14 a bundle reaches `bundles` only
+    # through an item, so a game bundle's name was never scanned.
+    from humble_catalog import db
+    path = tmp_path / "catalog.db"
+    conn = db.connect(path)
+    conn.execute("INSERT INTO external_keys (entitlement_id, machine_name, "
+                 "bundle_name, human_name, key_type, raw) VALUES "
+                 "('e1', 'm1', 'Humble Game Bundle: Key Vault', 'Neon Drifter', "
+                 "'steam', '{}')")
+    conn.execute("CREATE TABLE external_keys_legacy (gamekey TEXT, bundle_name TEXT)")
+    conn.execute("INSERT INTO external_keys_legacy VALUES "
+                 "('key789', 'Humble Game Bundle: Expiring Keys')")
+    conn.commit()
+    conn.close()
+    assert {"Neon Drifter", "Humble Game Bundle: Key Vault",
+            "Humble Game Bundle: Expiring Keys"} <= lc.db_terms(path)
+
+
+def test_a_catalog_from_before_keys_named_their_bundle_still_scans(tmp_path):
+    import sqlite3
+    from schema13 import SCHEMA
+    path = tmp_path / "catalog.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.close()
+    assert lc.db_terms(path) == set()
+
+
+def test_local_exceptions_are_read_beside_the_catalog(tmp_path, monkeypatch):
+    # An entry in the public ALLOWED list says "a term here equals this".
+    # The local file lets a coincidence through without saying so.
+    monkeypatch.setattr(lc, "db_terms", lambda path: {"Zzqqxv", "A Quiet Life"})
+    monkeypatch.setattr(lc, "sheet_terms", lambda directory: set())
+    (tmp_path / lc.LOCAL_ALLOWED).write_text(
+        "# why it is benign\n\nzzqqxv\n", encoding="utf-8")
+    assert lc.build_terms(tmp_path) == {"A Quiet Life"}
+
+
+def test_the_local_exceptions_file_cannot_be_committed():
+    root = Path(__file__).resolve().parents[1]
+    ignored = subprocess.run(["git", "-C", str(root), "check-ignore", "-q",
+                              lc.LOCAL_ALLOWED])
+    assert ignored.returncode == 0
+    guard = (root / "scripts" / "check_no_data_tracked.py").read_text(encoding="utf-8")
+    assert f'"{lc.LOCAL_ALLOWED}"' in guard
+
+
+def test_owned_things_the_catalog_leaves_out_are_private_terms(tmp_path):
+    # Games and software are owned too, but only the caches name them.
+    import json
+    from humble_catalog import db
+    path = tmp_path / "catalog.db"
+    conn = db.connect(path)
+    conn.execute("INSERT INTO raw_library VALUES ('e1', '2026-01-01', ?)", (
+        json.dumps({"title": "The Hollow Crypt",
+                    "subTitle": "Humble Game Bundle: Samples",
+                    "entitlements": {"keys": [{"title": "Neon Drifter"}, None]}}),))
+    conn.executemany("INSERT INTO raw_orders VALUES (?, '2026-01-01', ?)", [
+        ("k1", json.dumps({"product": {"human_name": "Humble Game Bundle: Key Vault"},
+                           "subproducts": [{"human_name": "Widget Quest"}, 3],
+                           "tpkd_dict": {"all_tpks": [{"human_name": "Glass Meridian"}]}})),
+        ("k2", "not json"), ("k3", "[]")])
+    conn.commit()
+    conn.close()
+    assert lc.db_terms(path) == {
+        "The Hollow Crypt", "Humble Game Bundle: Samples", "Neon Drifter",
+        "Humble Game Bundle: Key Vault", "Widget Quest", "Glass Meridian"}

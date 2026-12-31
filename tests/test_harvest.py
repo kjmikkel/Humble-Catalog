@@ -590,3 +590,10 @@ def test_recovery_counts_writes_made_after_the_last_progress_flush(tmp_path):
     harvest.run(db_path=tmp_path / "t.db", sources={}, _conn=conn)
     r = [r for r in runs.history(conn) if r["started_at"] == DIED_START][0]
     assert r["succeeded"] == 3
+
+
+def test_a_video_is_looked_up_in_no_book_source(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    _seed(conn, "Tidewright", "video")
+    assert not any(harvest.build_worklist(conn).values())
+    conn.close()

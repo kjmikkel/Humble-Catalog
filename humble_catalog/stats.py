@@ -19,7 +19,7 @@ GAPS = (
 # ENRICHMENT is the enrichment.status vocabulary.
 TYPES = (("ebook", "E-books"), ("audiobook", "Audiobooks"),
          ("comic", "Comics"), ("music", "Music/Soundtracks"),
-         ("android", "Android apps"))
+         ("android", "Android apps"), ("video", "Videos"))
 READ_STATUSES = (("want_to_read", "Want to read"), ("unread", "Unread"),
                  ("reading", "Reading"), ("read", "Read"), ("dnf", "DNF"))
 ENRICHMENT = (("matched", "Matched"), ("low_confidence", "Low confidence"),

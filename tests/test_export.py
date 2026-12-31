@@ -6,14 +6,16 @@ from humble_catalog import db, export
 
 def _seed(dbp):
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles VALUES ('k1','Book Bundle','http://b1','2020-01-05T12:00:00')")
-    conn.execute("INSERT INTO bundles VALUES ('k2','Comic Bundle','http://b2','2019-03-02T08:00:00')")
+    conn.execute("INSERT INTO bundles VALUES ('Book Bundle')")
+    conn.execute("INSERT INTO bundles VALUES ('Comic Bundle')")
+    conn.execute("INSERT INTO purchase_dates VALUES "
+                 "('o1','book bundle','2020-01-05'), ('o2','comic bundle','2019-03-02')")
     cur = conn.execute(
         "INSERT INTO items (machine_name, name, type, publisher, my_rating) "
         "VALUES ('asr','All Systems Red, Vol. 1','ebook','Tor',5)")
     item_id = cur.lastrowid
-    conn.execute("INSERT INTO item_bundles VALUES (?, 'k1')", (item_id,))
-    conn.execute("INSERT INTO item_bundles VALUES (?, 'k2')", (item_id,))
+    conn.execute("INSERT INTO item_bundles VALUES (?, 'Comic Bundle')", (item_id,))
+    conn.execute("INSERT INTO item_bundles VALUES (?, 'Book Bundle')", (item_id,))
     conn.execute("INSERT INTO downloads (item_id, kind, url, formats) "
                  "VALUES (?, 'humble', 'http://d1', 'epub,pdf')", (item_id,))
     conn.execute("INSERT INTO downloads (item_id, kind, url, formats) "
@@ -43,8 +45,8 @@ def test_header_and_row(tmp_path):
     assert row["genre"] == "SF"
     assert row["my_rating"] == "5"
     assert row["formats"] == "epub; mobi; pdf"
-    assert row["bundles"] == "Comic Bundle; Book Bundle"  # purchased_at order
-    assert row["first_purchased"] == "2019-03-02"  # date part of earliest
+    assert row["bundles"] == "Book Bundle; Comic Bundle"  # by name
+    assert row["first_purchased"] == "2019-03-02"  # the earlier bundle
     assert row["narrator"] == ""  # NULL -> empty cell, not "None"
     assert row["edited"] == ""
 
@@ -161,18 +163,6 @@ def test_export_includes_user_columns(tmp_path):
     assert row[header.index("user_tags")] == "to reread; lent out"
     assert row[header.index("user_comment")] == "Gift from Sam."
 
-def test_first_purchased_is_a_date_that_csv_stringifies(tmp_path):
-    # _row yields a datetime.date so the XLSX writer gets a typed cell.
-    # The CSV is unaffected because csv.writer calls str() on non-strings
-    # and str(date(2019, 3, 2)) is exactly "2019-03-02". This test exists
-    # so nobody "fixes" that implicit coercion by formatting in _row.
-    conn, _ = _seed(tmp_path / "t.db")
-    item = db.fetch_items(conn)[0]
-    cells = dict(zip(export.COLUMNS, export._row(item, export.COLUMNS)))
-    assert cells["first_purchased"] == date(2019, 3, 2)  # the EARLIER bundle
-    _, rows = _export(conn)
-    assert dict(zip(rows[0], rows[1]))["first_purchased"] == "2019-03-02"
-
 def test_select_is_the_shared_row_source(tmp_path):
     # Both writers go through _select, so the order/unknown-id policy is
     # stated once. Pinned here rather than only through write_csv.
@@ -224,13 +214,6 @@ def test_xlsx_ratings_are_numbers_not_text(tmp_path):
     assert cells["external_rating"] == 4.3
     assert isinstance(cells["external_rating"], float)
 
-def test_xlsx_first_purchased_is_a_date_value(tmp_path):
-    conn, _ = _seed(tmp_path / "t.db")
-    _, ws = _export_xlsx(conn)
-    value = _xlsx_cells(ws)["first_purchased"]
-    # openpyxl reads dates back as datetime; the date part is what matters
-    assert (value.year, value.month, value.day) == (2019, 3, 2)
-
 def test_xlsx_ids_are_written_in_the_callers_order(tmp_path):
     # Same contract as the CSV: the viewer owns the order, so no re-sorting.
     conn, ids = _seed_three(tmp_path / "t.db")
@@ -262,14 +245,6 @@ def test_xlsx_header_is_frozen_bold_and_filterable(tmp_path):
     assert ws.freeze_panes == "A2"
     assert all(c.font.bold for c in ws[1])
     assert ws.auto_filter.ref == "A1:T2"  # header + 1 data row, 20 columns
-
-def test_xlsx_date_column_displays_iso(tmp_path):
-    # The value is a date (see above); this is the separate question of
-    # how Excel renders it. Two independent cell properties.
-    conn, _ = _seed(tmp_path / "t.db")
-    _, ws = _export_xlsx(conn)
-    col = export.COLUMNS.index("first_purchased") + 1
-    assert ws.cell(row=2, column=col).number_format == "YYYY-MM-DD"
 
 def test_xlsx_column_widths_are_capped_and_never_below_the_header(tmp_path):
     # An uncapped width lets one long comment stretch a column off-screen.
@@ -371,6 +346,49 @@ def test_xlsx_writes_only_the_requested_columns(tmp_path):
     # not have quietly disabled it.
     assert ws.column_dimensions["B"].width >= len("my_rating")
 
+def test_xlsx_rows_and_columns_compose(tmp_path):
+    conn, item_id = _seed(tmp_path / "t.db")
+    other = conn.execute(
+        "INSERT INTO items (machine_name, name, type) "
+        "VALUES ('qlh', 'A Quiet Life in Harbors', 'ebook')").lastrowid
+    conn.execute("INSERT INTO enrichment (item_id) VALUES (?)", (other,))
+    conn.commit()
+    buf = io.BytesIO()
+    count = export.write_xlsx(conn, buf, ids=[other, item_id],
+                              columns=["type", "title"])
+    ws = load_workbook(io.BytesIO(buf.getvalue())).active
+    assert count == 2
+    assert [c.value for c in ws[1]] == ["title", "type"]
+    assert _xlsx_titles(ws) == ["A Quiet Life in Harbors",
+                                "All Systems Red, Vol. 1"]
+
+def test_first_purchased_is_a_date_that_csv_stringifies(tmp_path):
+    # _row yields a datetime.date so the XLSX writer gets a typed cell.
+    # The CSV is unaffected because csv.writer calls str() on non-strings
+    # and str(date(2019, 3, 2)) is exactly "2019-03-02". This test exists
+    # so nobody "fixes" that implicit coercion by formatting in _row.
+    conn, _ = _seed(tmp_path / "t.db")
+    item = db.fetch_items(conn)[0]
+    cells = dict(zip(export.COLUMNS, export._row(item, export.COLUMNS)))
+    assert cells["first_purchased"] == date(2019, 3, 2)  # the EARLIER bundle
+    _, rows = _export(conn)
+    assert dict(zip(rows[0], rows[1]))["first_purchased"] == "2019-03-02"
+
+def test_xlsx_first_purchased_is_a_date_value(tmp_path):
+    conn, _ = _seed(tmp_path / "t.db")
+    _, ws = _export_xlsx(conn)
+    value = _xlsx_cells(ws)["first_purchased"]
+    # openpyxl reads dates back as datetime; the date part is what matters
+    assert (value.year, value.month, value.day) == (2019, 3, 2)
+
+def test_xlsx_date_column_displays_iso(tmp_path):
+    # The value is a date (see above); this is the separate question of
+    # how Excel renders it. Two independent cell properties.
+    conn, _ = _seed(tmp_path / "t.db")
+    _, ws = _export_xlsx(conn)
+    col = export.COLUMNS.index("first_purchased") + 1
+    assert ws.cell(row=2, column=col).number_format == "YYYY-MM-DD"
+
 def test_xlsx_without_first_purchased_formats_nothing(tmp_path):
     # The COLUMNS.index landmine: styling must look up the date column in
     # the columns actually being written, and skip it when it is absent.
@@ -394,18 +412,11 @@ def test_xlsx_date_format_follows_the_column_it_lands_in(tmp_path):
     assert ws.cell(row=2, column=2).number_format == "YYYY-MM-DD"
     assert ws.cell(row=2, column=1).number_format != "YYYY-MM-DD"
 
-def test_xlsx_rows_and_columns_compose(tmp_path):
-    conn, item_id = _seed(tmp_path / "t.db")
-    other = conn.execute(
-        "INSERT INTO items (machine_name, name, type) "
-        "VALUES ('qlh', 'A Quiet Life in Harbors', 'ebook')").lastrowid
-    conn.execute("INSERT INTO enrichment (item_id) VALUES (?)", (other,))
+def test_an_unknown_purchase_date_is_an_empty_cell(tmp_path):
+    conn, _ = _seed(tmp_path / "t.db")
+    conn.execute("DELETE FROM purchase_dates")
     conn.commit()
-    buf = io.BytesIO()
-    count = export.write_xlsx(conn, buf, ids=[other, item_id],
-                              columns=["type", "title"])
-    ws = load_workbook(io.BytesIO(buf.getvalue())).active
-    assert count == 2
-    assert [c.value for c in ws[1]] == ["title", "type"]
-    assert _xlsx_titles(ws) == ["A Quiet Life in Harbors",
-                                "All Systems Red, Vol. 1"]
+    _, rows = _export(conn)
+    assert dict(zip(rows[0], rows[1]))["first_purchased"] == ""
+    _, ws = _export_xlsx(conn)
+    assert _xlsx_cells(ws)["first_purchased"] is None

@@ -9,14 +9,14 @@ pure -- so every counting rule is testable from a committed fixture with
 no network and no live bundle. Same split, and same reason, as
 harvest/enrich.
 """
-import json
 import re
 import sys
 from urllib.parse import urlparse
 
 from rapidfuzz import fuzz, process
 
-from humble_catalog import db, import_games, series, shapes, stats, url_import
+from humble_catalog import (db, import_games, rsc, series, shapes, stats,
+                            url_import)
 from humble_catalog.game_match import (classify_game, keyed_games,
                                        owned_games, prepare_pool)
 from humble_catalog.titles import clean_title
@@ -51,112 +51,13 @@ HOST = "humblebundle.com"
 # <head>-oriented default.
 MAX_PAGE_BYTES = 8 * 1024 * 1024
 
-# Since the 2026-11 redesign the site is a Next.js app: a page's data is
-# no longer a <script type="application/json"> block but the React Server
-# Components "flight" payload, streamed as string chunks of
-# self.__next_f.push([1, "..."]). Only type-1 chunks carry the payload.
-_PUSH = re.compile(r'self\.__next_f\.push\((\[\s*1\s*,\s*".*?"\s*\])\)</script>',
-                   re.S)
-# One flight row: a hex id, a colon, and an optional uppercase tag.
-_ROW = re.compile(rb"([0-9a-f]+):([A-Z]*)")
-_HEX = re.compile(rb"[0-9a-fA-F]+")
 # Said by every refusal below that may mean the redesign moved again.
 _SHAPE_CHANGED = "Humble may have changed the page"
 
 
-def _flight(page):
-    """The page's RSC flight payload, the push chunks joined in order."""
-    parts = []
-    for match in _PUSH.finditer(page):
-        try:
-            chunk = json.loads(match.group(1))
-        except ValueError:
-            continue
-        if len(chunk) == 2 and isinstance(chunk[1], str):
-            parts.append(chunk[1])
-    return "".join(parts)
-
-
-def _rows(flight):
-    """Every JSON row of a flight payload, parsed, in order.
-
-    Rows are `id:payload` ending in a newline -- except a `T` row, which
-    is `id:T<hex length>,<text>` with the length counted in UTF-8 BYTES
-    and no newline after it. That is why this walks bytes: splitting on
-    newlines would glue the row after a text row onto the text, and
-    counting characters would land mid-row after the first non-ASCII
-    description. Rows that are not JSON (imports, hints) are skipped.
-    """
-    data = flight.encode("utf-8")
-    pos = 0
-    while pos < len(data):
-        match = _ROW.match(data, pos)
-        if match is None:
-            newline = data.find(b"\n", pos)
-            if newline < 0:
-                return
-            pos = newline + 1
-            continue
-        pos = match.end()
-        if match.group(2) == b"T":
-            # Plain hex digits only, never int()'s full grammar: int()
-            # also takes a sign, so "T-10," from a hostile page would move
-            # pos backwards and loop forever. With digits required, pos
-            # strictly increases -- the invariant that ends this loop.
-            comma = data.find(b",", pos)
-            digits = data[pos:comma] if comma > pos else b""
-            if not _HEX.fullmatch(digits):
-                return
-            pos = comma + 1 + int(digits, 16)
-            continue
-        newline = data.find(b"\n", pos)
-        end = len(data) if newline < 0 else newline
-        try:
-            yield json.loads(data[pos:end])
-        except (ValueError, RecursionError):
-            # RecursionError: json's decoder recurses per nesting level,
-            # so a row nested thousands deep raises rather than parses.
-            pass
-        pos = end + 1
-
-
 def _dicts(page):
-    """Every dict anywhere in a page's flight payload, outermost first.
-
-    Iterative, not recursive: a React tree nests deeper than it is wide,
-    and recursion depth is the one limit here that size does not set.
-    """
-    stack = list(reversed(list(_rows(_flight(page)))))
-    while stack:
-        node = stack.pop()
-        if isinstance(node, dict):
-            yield node
-            stack.extend(reversed(list(node.values())))
-        elif isinstance(node, list):
-            stack.extend(reversed(node))
-
-
-def _deref(value, root):
-    """A `$<row>:...:bundlePage:<path>` reference, resolved within `root`.
-
-    RSC writes an object it has already sent as a reference to the first
-    copy: a cumulative tier lists the cheaper tiers' items this way. Only
-    references into the bundle object itself are followed; anything else
-    -- or a path that does not resolve -- comes back unresolved, and the
-    caller drops it rather than counting a string as an item.
-    """
-    if not (isinstance(value, str) and value.startswith("$")
-            and ":bundlePage:" in value):
-        return value
-    node = root
-    for step in value.split(":bundlePage:", 1)[1].split(":"):
-        if isinstance(node, list) and step.isdigit() and int(step) < len(node):
-            node = node[int(step)]
-        elif isinstance(node, dict) and step in node:
-            node = node[step]
-        else:
-            return None
-    return node
+    """Every dict in a page's flight payload, references resolved."""
+    return rsc.resolved_dicts(rsc.push_payload(page))
 
 
 def machine_name(key):
@@ -177,6 +78,9 @@ def machine_name(key):
 # Delivery methods that are not a storefront: a book or other file the
 # owner downloads from Humble itself.
 _NOT_A_STORE = frozenset({"download"})
+# Keys redeemed somewhere that is no store account at all, so no import
+# can ever account for them. Humble has spelled the first both ways.
+NO_ACCOUNT = frozenset({"other_key", "other-key", "external_key", "external-key"})
 
 
 def _as_bundle_data(page):
@@ -209,7 +113,10 @@ def _as_bundle_data(page):
             "currency": price.get("currencyCode")}}
         names = []
         for raw in shapes.as_list(tier.get("bundleItems")):
-            item = shapes.as_mapping(_deref(raw, page))
+            # Already resolved: a cumulative tier's references to the
+            # cheaper tiers' items arrive as the items, an unresolvable
+            # one as None, which as_mapping turns into nothing to count.
+            item = shapes.as_mapping(raw)
             key = shapes.as_text(item.get("key"))
             if not key:
                 continue
@@ -281,10 +188,10 @@ def fetch_bundle(url, http=None):
 # them all. The owned/new headline is NOT fetched here: it needs each
 # bundle's own page, so the viewer asks for it one bundle at a time, when
 # the owner clicks Check.
-LISTING_KINDS = ("books", "games")
+LISTING_KINDS = ("books", "games", "software")
 # A bundle page's path, and nothing else: no scheme, no host, no "..".
 # Anything that fails this is dropped rather than made into a link.
-_BUNDLE_PATH = re.compile(r"^/(books|games)/[a-z0-9][a-z0-9-]*$")
+_BUNDLE_PATH = re.compile(r"^/(books|games|software)/[a-z0-9][a-z0-9-]*$")
 
 
 def live_bundles(http=None, kinds=LISTING_KINDS):
@@ -293,7 +200,7 @@ def live_bundles(http=None, kinds=LISTING_KINDS):
     One logged-out GET per listing page, through the same guarded fetch
     as fetch_bundle, and no cookies: the list is public. The payload is
     third-party content, so every field is read through `shapes` and a
-    product whose URL is not a plain /books/ or /games/ path is dropped --
+    product whose URL is not a plain path to one of `kinds` is dropped --
     the viewer turns these into links and checks. Deduplicated on the
     URL (a "popular" section repeats products), sorted by kind, then the
     soonest to end.
@@ -603,7 +510,8 @@ def preview(conn, bundle, url=None):
         # began answering for stores that have no importer at all: warning
         # about a store whose every item is already owned is noise, and the
         # kind that teaches an owner to skip the warning that matters.
-        "unimported_stores": sorted(unmatched_stores - set(libraries)),
+        "unimported_stores": sorted(
+            unmatched_stores - set(libraries) - NO_ACCOUNT),
         # Collected by the tier walk above, which is the only thing that
         # knows what this bundle actually sells. Games are absent because
         # they took the other branch, owned items because they never
@@ -766,7 +674,7 @@ def format_report(report, encoding="utf-8"):
             lines.append(f"  WARNING: this bundle delivers on '{store}', which "
                          f"has never been imported -- its unmatched items are "
                          f"counted as new by default.")
-        if report.get("unimported_stores"):
+        if import_games.IMPORTABLE & set(report.get("unimported_stores") or ()):
             lines.append("  Run `python -m humble_catalog import-games` first.")
     # Degraded at the CLI boundary only: the web route keeps the symbol,
     # and the item names are arbitrary data that may hold anything.

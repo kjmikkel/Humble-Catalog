@@ -12,13 +12,13 @@ or fixtures that name books, bundles, or people.
 
 | Name | Used for |
 |---|---|
-| Humble Book Bundle: Test by Example Press | ebook order fixture (`order_book.json`, gamekey `abc123`) |
-| Humble Book Bundle: Samples by Example Press | anonymized capture output (`capture_order_fixture.py`) |
+| Humble Book Bundle: Test by Example Press | ebook bundle example (once the retired order fixture, gamekey `abc123`) |
+| Humble Book Bundle: Samples by Example Press | second book bundle example |
 | The World of Examplia by Example Press | large multi-book bundle example |
 | Humble Audiobook Bundle: Epic Tales 2020 by Example Audio | audiobook classification |
 | Sample Authors and More Audiobooks from Example Press | audiobook bundle without "Bundle" in the name |
 | Humble Comics Bundle: Shadow Hound | comic classification |
-| Humble Mobile Bundle: Indie Games | android order fixture (`order_android.json`, gamekey `apk456`) |
+| Humble Mobile Bundle: Indie Games | android bundle example (once the retired order fixture, gamekey `apk456`) |
 | Humble Game Bundle: Samples | game/music (soundtrack) classification |
 | Sample Studios: TTRPG Audio Compendium | non-"Humble"-prefixed audio bundle |
 | Bundle One | minimal placeholder bundle |
@@ -130,7 +130,7 @@ records: `steam`, `gog`, `epic`, `amazon`, `zoom`.
 | Quartz Meridian | — (offered only) | offered on uplay and owned nowhere, keyed or otherwise — the unmatched item that keeps the never-imported-store warning honest. Renamed once already: the first invented title contained a private term as a substring, invisibly. Vet a new title against `leak_check.build_terms()` before using it — `leak_check` matches substrings, so a word buried mid-title trips it |
 | Amber Hollow | — (keyed only) | held as a Humble **steam** key carrying a live `expiry_date`; the key-report row that can still be lost |
 | Glass Meridian | — (keyed only) | held as a Humble **steam** key whose `expiry_date` has passed; the key-report row that was lost |
-| Humble Choice: January 2031 | — | invented Choice month for the choice-preview fixtures (`choice_hub.json`, `choice_page.html`). A future month on purpose, so it can never name a real one the owner subscribed to |
+| Humble Choice: January 2031 | — | invented Choice month for the choice-preview fixtures (`choice_hub.json`). A future month on purpose, so it can never name a real one the owner subscribed to |
 | Twin Lantern | — (keyed only) | one product keyed on **two** storefronts in a single order (`twinlantern_steam`, `twinlantern_gog`), so both tpks share the `human_name` "Twin Lantern". The `external_keys` primary-key collision fixture: under the old `(gamekey, human_name)` key the second write silently replaced the first |
 | Hollowmere | — (keyed only) | second `human_name` collision, one key lost, so the migration's "still missing" message has more than one product to name |
 

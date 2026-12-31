@@ -37,6 +37,7 @@ FORBIDDEN = [
     "Reference spreadsheets/*",
     ".secrets/*",
     ".playwright-profile/*",           # a logged-in browser session
+    "leak_allowed.local.txt",          # names library titles
     "lan/*", "**/lan/*",               # serve --lan: token, CA private key
 ]
 

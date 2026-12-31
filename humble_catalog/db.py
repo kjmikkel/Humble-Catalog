@@ -1,10 +1,16 @@
 import json
 import sqlite3
 from collections import namedtuple
+from pathlib import Path
+
+# The one download link every Humble item has since the 2026-11 redesign:
+# the library page. The per-order downloads?key= links only redirect now.
+LIBRARY_URL = "https://www.humblebundle.com/home/library"
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS bundles (
-  gamekey TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, purchased_at TEXT);
+/* A bundle is its name: Humble's library links an item to the bundle it
+   came in by name alone, with no order, date or link (schema 14). */
+CREATE TABLE IF NOT EXISTS bundles (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY, machine_name TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
   type TEXT NOT NULL DEFAULT 'ebook', type_overridden INTEGER NOT NULL DEFAULT 0,
@@ -14,30 +20,33 @@ CREATE TABLE IF NOT EXISTS items (
     CHECK (read_status IN ('want_to_read','unread','reading','read','dnf')));
 CREATE TABLE IF NOT EXISTS item_bundles (
   item_id INTEGER NOT NULL REFERENCES items(id),
-  gamekey TEXT NOT NULL REFERENCES bundles(gamekey),
-  PRIMARY KEY (item_id, gamekey));
+  bundle_name TEXT NOT NULL REFERENCES bundles(name),
+  PRIMARY KEY (item_id, bundle_name));
 CREATE TABLE IF NOT EXISTS downloads (
   id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id),
   kind TEXT NOT NULL, url TEXT NOT NULL, formats TEXT);
 CREATE INDEX IF NOT EXISTS ix_downloads_item_id ON downloads(item_id);
+/* One row per key entitlement in Humble's library. `raw` is the
+   entitlement with its key text removed (library.strip_key_text): the
+   catalog records whether a key was revealed, never the key. No foreign
+   key to bundles: a key's bundle is a name it was sold under, and a key
+   bought outside a bundle has none. */
 CREATE TABLE IF NOT EXISTS external_keys (
-  gamekey TEXT NOT NULL REFERENCES bundles(gamekey),
-  machine_name TEXT NOT NULL,
-  human_name TEXT, key_type TEXT, raw TEXT,
-  PRIMARY KEY (gamekey, machine_name));
+  entitlement_id TEXT PRIMARY KEY, machine_name TEXT NOT NULL,
+  bundle_name TEXT, human_name TEXT, key_type TEXT, game_key TEXT, raw TEXT);
 /* The owner's "wherever this one ended up, I know it is resolved". Keyed
-   on the pair rather than machine_name alone because 128 games are keyed
-   in more than one bundle, and one bundle's key may have landed while the
-   other's did not -- the hide is per key, not per game.
+   on the key's entitlement id rather than the game, because many games
+   are keyed in more than one bundle and one bundle's key may have landed
+   while the other's did not -- the hide is per key, not per game. A
+   catalog from before schema 14 keeps its (gamekey, machine_name) hides
+   until the first library harvest maps them (store._swap_hides).
    No foreign key to external_keys, deliberately and against the
    convention around it: a hide has to OUTLIVE the row it names. It is
    absent from reset.DERIVED_TABLES on purpose, so a reset wipes the keys
    and keeps the hides, and an FK would either cascade them away or make
    the reset fail. keys.stale_hides reports the hides left dangling. */
 CREATE TABLE IF NOT EXISTS hidden_keys (
-  gamekey TEXT NOT NULL, machine_name TEXT NOT NULL,
-  hidden_at TEXT NOT NULL,
-  PRIMARY KEY (gamekey, machine_name));
+  entitlement_id TEXT PRIMARY KEY, hidden_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS enrichment (
   item_id INTEGER PRIMARY KEY REFERENCES items(id),
   genre TEXT, series TEXT, series_number REAL, authors TEXT, narrator TEXT,
@@ -46,8 +55,27 @@ CREATE TABLE IF NOT EXISTS enrichment (
   source_url TEXT, pre_edit TEXT,
   hand_edited INTEGER NOT NULL DEFAULT 0,
   enrich_override INTEGER NOT NULL DEFAULT 0);
+/* The old order API's responses. Nothing has written it since schema 14.
+   It is read for what the library no longer says: which items were books
+   (old_orders.py) and, once, when bundles were bought (schema
+   15). Never dropped automatically. */
 CREATE TABLE IF NOT EXISTS raw_orders (
   gamekey TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, json TEXT NOT NULL);
+/* Each library entitlement as last fetched, key text stripped: the
+   preserved layer `reparse` rebuilds from. */
+CREATE TABLE IF NOT EXISTS raw_library (
+  entitlement_id TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, json TEXT NOT NULL);
+/* What a download's files are, read once from its purchase page: the
+   library list does not say. Keyed by the download entitlement's id. */
+CREATE TABLE IF NOT EXISTS library_files (
+  download_id TEXT PRIMARY KEY, platforms TEXT NOT NULL, formats TEXT NOT NULL);
+/* When a name was bought: one row per order and folded name
+   (purchases.name_key), a bundle's or a single item's. The id tells an
+   order already read from a new one; "legacy:<gamekey>" came from
+   raw_orders. Nothing else about an order is ever stored. */
+CREATE TABLE IF NOT EXISTS purchase_dates (
+  order_id TEXT NOT NULL, name_key TEXT NOT NULL, purchased_at TEXT NOT NULL,
+  PRIMARY KEY (order_id, name_key));
 CREATE TABLE IF NOT EXISTS source_cache (
   source TEXT NOT NULL, query TEXT NOT NULL, fetched_at TEXT NOT NULL, json TEXT,
   PRIMARY KEY (source, query));
@@ -315,8 +343,8 @@ def merge_items(conn, keep_id, drop_id):
     drop = conn.execute("SELECT * FROM items WHERE id=?", (drop_id,)).fetchone()
     if keep is None or drop is None or keep_id == drop_id:
         return False
-    conn.execute("INSERT OR IGNORE INTO item_bundles (item_id, gamekey) "
-                 "SELECT ?, gamekey FROM item_bundles WHERE item_id=?",
+    conn.execute("INSERT OR IGNORE INTO item_bundles (item_id, bundle_name) "
+                 "SELECT ?, bundle_name FROM item_bundles WHERE item_id=?",
                  (keep_id, drop_id))
     conn.execute("DELETE FROM item_bundles WHERE item_id=?", (drop_id,))
     conn.execute("UPDATE downloads SET item_id=? WHERE item_id=?",
@@ -506,6 +534,21 @@ def _migrate(conn):
         _migrate_harvest_run_interrupted(conn)
         conn.execute("PRAGMA user_version = 13")
         conn.commit()
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 14:
+        # Humble's redesigned library: bundles by name, keys by
+        # entitlement, no purchase dates or order links. The first step
+        # that destroys data, so it backs up first and runs as one
+        # transaction; a database SCHEMA just made has nothing to move.
+        _migrate_to_library_harvest(conn)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 15:
+        # Purchase dates by name, from the orders still cached. Copied
+        # rather than read from raw_orders on demand: those rows are whole
+        # orders, too slow to parse on every page load, and final. Only
+        # adds rows, so no backup.
+        from humble_catalog import purchases
+        purchases.copy_old_orders(conn)
+        conn.execute("PRAGMA user_version = 15")
+        conn.commit()
 
 def _migrate_harvest_run_interrupted(conn):
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(harvest_run)")}
@@ -524,6 +567,124 @@ def _migrate_harvest_run_interrupted(conn):
         SELECT started_at, source, ended_at, answered, succeeded, failed,
           quota_died FROM harvest_run_v12;
         DROP TABLE harvest_run_v12;""")
+
+def keys_table(conn):
+    """The table the Humble keys are in right now.
+
+    external_keys_legacy, the old order API's keys, from the schema 14
+    migration until the first library harvest replaces it; external_keys
+    after. Both carry human_name, key_type, bundle_name and raw.
+    """
+    found = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                         "AND name='external_keys_legacy'").fetchone()
+    return "external_keys_legacy" if found else "external_keys"
+
+
+def _db_file(conn):
+    """The main database's file, or None for an in-memory database."""
+    for row in conn.execute("PRAGMA database_list"):
+        if row[1] == "main":
+            return Path(row[2]) if row[2] else None
+    return None
+
+
+def _library_downloads(conn):
+    """Replace each item's dead order links with the one library link.
+
+    Every humble row held a downloads?key= link that only redirects since
+    the redesign. One row per item remains, keeping the union of the
+    formats its orders listed: the library no longer says which formats
+    a book comes in, so these are the only record of it.
+    """
+    formats = {}
+    for row in conn.execute(
+            "SELECT item_id, formats FROM downloads WHERE kind='humble'"):
+        formats.setdefault(row[0], set()).update(
+            f for f in (row[1] or "").split(",") if f)
+    conn.execute("DELETE FROM downloads WHERE kind='humble'")
+    conn.executemany(
+        "INSERT INTO downloads (item_id, kind, url, formats) VALUES (?,?,?,?)",
+        [(item_id, "humble", LIBRARY_URL, ",".join(sorted(fmts)))
+         for item_id, fmts in sorted(formats.items())])
+
+
+# Schema 14's table rebuilds, in order. Foreign keys are off while they
+# run, so a parent can be dropped before the child rebuilt to point at
+# its replacement.
+_LIBRARY_LAYOUT = (
+    "CREATE TABLE bundles_v14 (name TEXT PRIMARY KEY)",
+    "INSERT OR IGNORE INTO bundles_v14 SELECT name FROM bundles",
+    """CREATE TABLE item_bundles_v14 (
+         item_id INTEGER NOT NULL REFERENCES items(id),
+         bundle_name TEXT NOT NULL REFERENCES bundles(name),
+         PRIMARY KEY (item_id, bundle_name))""",
+    """INSERT OR IGNORE INTO item_bundles_v14
+         SELECT ib.item_id, b.name FROM item_bundles ib
+         JOIN bundles b ON b.gamekey = ib.gamekey""",
+    """CREATE TABLE external_keys_legacy (
+         gamekey TEXT NOT NULL, machine_name TEXT NOT NULL,
+         bundle_name TEXT, human_name TEXT, key_type TEXT, raw TEXT,
+         PRIMARY KEY (gamekey, machine_name))""",
+    """INSERT INTO external_keys_legacy
+         SELECT k.gamekey, k.machine_name, b.name, k.human_name,
+                k.key_type, k.raw
+         FROM external_keys k LEFT JOIN bundles b ON b.gamekey = k.gamekey""",
+    "DROP TABLE item_bundles",
+    "DROP TABLE external_keys",
+    "DROP TABLE bundles",
+    "ALTER TABLE bundles_v14 RENAME TO bundles",
+    "ALTER TABLE item_bundles_v14 RENAME TO item_bundles",
+    """CREATE TABLE external_keys (
+         entitlement_id TEXT PRIMARY KEY, machine_name TEXT NOT NULL,
+         bundle_name TEXT, human_name TEXT, key_type TEXT,
+         game_key TEXT, raw TEXT)""",
+)
+
+
+def _migrate_to_library_harvest(conn):
+    """Schema 13 -> 14, for Humble's redesigned library.
+
+    See docs/superpowers/specs/2026-11-22-humble-library-harvest-design.md.
+
+    1. Back up through backup.run (skipped in memory); a failed backup
+       raises and changes nothing.
+    2. In one transaction: bundles and item_bundles rebuilt on names (two
+       orders of one bundle collapse into one row); external_keys copied
+       to external_keys_legacy with its bundle's name, for the Keys tab to
+       read until the first library harvest replaces it; a new, empty
+       external_keys; the humble downloads rows replaced. hidden_keys and
+       raw_orders are left as they are.
+
+    A database SCHEMA has just made is already in the new layout: only
+    the version moves.
+    """
+    if "gamekey" not in {r[1] for r in conn.execute("PRAGMA table_info(bundles)")}:
+        conn.execute("PRAGMA user_version = 14")
+        conn.commit()
+        return
+    from humble_catalog import backup
+    conn.commit()
+    db_file = _db_file(conn)
+    if db_file is not None:
+        snapshot = backup.run(db_path=db_file, dest=db_file.parent / "backups")
+        if snapshot is None:
+            raise RuntimeError("backup failed; catalog not migrated")
+        print(f"Backed up the catalog to {snapshot} before moving it to "
+              "Humble's new library layout.")
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        for statement in _LIBRARY_LAYOUT:
+            conn.execute(statement)
+        _library_downloads(conn)
+        conn.execute("PRAGMA user_version = 14")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
 
 def _legacy_tags(value):
     """v1.4-era comma-joined string -> JSON-array string; None passes
@@ -725,12 +886,13 @@ def fetch_items(conn):
         "e.illustrator, e.external_rating, e.rating_source, e.status, "
         "e.source_url, e.pre_edit, e.hand_edited, e.enrich_override "
         "FROM items i JOIN enrichment e ON e.item_id = i.id ORDER BY i.name").fetchall()
+    from humble_catalog import purchases
+    dates = purchases.load(conn)
     out = []
     for r in rows:
         bundles = conn.execute(
-            "SELECT b.name, b.url, b.purchased_at FROM bundles b "
-            "JOIN item_bundles ib ON ib.gamekey = b.gamekey "
-            "WHERE ib.item_id = ? ORDER BY b.purchased_at", (r["id"],)).fetchall()
+            "SELECT bundle_name AS name FROM item_bundles "
+            "WHERE item_id = ? ORDER BY bundle_name", (r["id"],)).fetchall()
         fmts = conn.execute(
             "SELECT formats FROM downloads WHERE item_id=? AND kind='humble'",
             (r["id"],)).fetchall()
@@ -748,6 +910,8 @@ def fetch_items(conn):
         item["re_enriched"] = pre is not None and not hand
         item["override"] = bool(item.pop("enrich_override"))
         item["bundles"] = [dict(b) for b in bundles]
+        item["first_purchased"] = dates.first(
+            [b["name"] for b in bundles], item["name"])
         item["formats"] = sorted({f for row2 in fmts
                                   for f in (row2["formats"] or "").split(",") if f})
         out.append(item)

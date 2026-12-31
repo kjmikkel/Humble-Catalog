@@ -100,8 +100,8 @@ def test_the_uncertain_row_names_what_it_nearly_matched(tmp_path):
 
 
 def test_seeding_keys_twice_does_not_trip_their_primary_keys(tmp_path):
-    # external_keys is keyed on (gamekey, machine_name) and hidden_keys
-    # on the same pair, so both need clearing before a reseed -- and
+    # external_keys and hidden_keys are both keyed on the entitlement
+    # id, so both need clearing before a reseed -- and
     # main() reseeds the same temp file on every run.
     dbp = tmp_path / "demo.db"
     demo_catalog.seed(dbp)
@@ -244,3 +244,12 @@ def test_a_demo_folder_others_can_write_to_is_refused(tmp_path):
     folder.chmod(0o777)
     with pytest.raises(SystemExit, match="not a private folder"):
         demo_catalog.demo_db_path(tmp_path)
+
+
+def test_the_demo_shows_dated_and_undated_items(tmp_path):
+    # An unknown purchase date is a state the viewer has to draw well.
+    dbp = tmp_path / "demo.db"
+    demo_catalog.seed(dbp)
+    demo_catalog.seed(dbp)
+    dates = [i["first_purchased"] for i in db.fetch_items(db.connect(dbp))]
+    assert any(dates) and None in dates

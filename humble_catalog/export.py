@@ -60,7 +60,6 @@ def _select(conn, ids):
     return [by_id[i] for i in ids if i in by_id]
 
 def _row(item, columns):
-    purchased = [b["purchased_at"] for b in item["bundles"] if b["purchased_at"]]
     values = dict(item,
                   title=item["name"],
                   genre="; ".join(item["genre"]),
@@ -70,8 +69,8 @@ def _row(item, columns):
                   user_tags="; ".join(item["user_tags"]),
                   formats="; ".join(item["formats"]),
                   bundles="; ".join(b["name"] for b in item["bundles"]),
-                  first_purchased=(date.fromisoformat(min(purchased)[:10])
-                                   if purchased else None),
+                  first_purchased=(date.fromisoformat(item["first_purchased"])
+                                   if item["first_purchased"] else None),
                   edited="yes" if item["edited"] else None,
                   read_status=READ_STATUS_LABELS.get(
                       item["read_status"], item["read_status"]))
@@ -85,9 +84,9 @@ def write_csv(conn, fh, ids=None, columns=None):
     #
     # first_purchased arrives as a datetime.date, not a string: csv.writer
     # calls str() on non-string values and str(date(2019, 3, 2)) is exactly
-    # "2019-03-02" -- the same bytes this wrote before write_xlsx needed a
-    # typed cell. Do not "fix" that by formatting in _row; the byte
-    # identity is pinned by test_first_purchased_is_a_date_that_csv_stringifies.
+    # "2019-03-02". Do not "fix" that by formatting in _row, or write_xlsx
+    # loses its typed cell; test_first_purchased_is_a_date_that_csv_stringifies
+    # pins it.
     cols = _columns(columns)
     writer = csv.writer(fh)
     writer.writerow(cols)
@@ -116,10 +115,8 @@ def _style(ws, columns):
     ws.freeze_panes = "A2"
     last_col = get_column_letter(len(columns))
     ws.auto_filter.ref = f"A1:{last_col}{ws.max_row}"
-    # Looked up in the columns ACTUALLY being written, not in COLUMNS: a
-    # positional assumption against the global stopped being true the
-    # moment the column set became a runtime choice. Absent means there
-    # is simply no date column to format.
+    # Looked up in the columns ACTUALLY being written, not in COLUMNS: the
+    # column set is a runtime choice, and absent means nothing to format.
     if "first_purchased" in columns:
         date_col = columns.index("first_purchased") + 1
         for row in ws.iter_rows(min_row=2, min_col=date_col, max_col=date_col):

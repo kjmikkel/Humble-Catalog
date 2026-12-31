@@ -138,6 +138,8 @@ function visible() {
       return (matchScores.get(b.id) || 0) - (matchScores.get(a.id) || 0)
           || String(a.name).localeCompare(String(b.name));
     const av = sortValue(a, sortKey), bv = sortValue(b, sortKey);
+    // An unknown date is neither the oldest nor the newest: last both ways.
+    if (sortKey === "first_purchased" && !av !== !bv) return av ? -1 : 1;
     const cmp = typeof av === "number" || typeof bv === "number"
       ? (av || 0) - (bv || 0) : String(av).localeCompare(String(bv));
     return sortAsc ? cmp : -cmp;
@@ -906,7 +908,7 @@ function renderCards(rows, mark = () => "") {
       <div class="card-meta"><span class="tag">${esc(i.type)}</span> ${esc((i.formats || []).join(", "))}</div>
       <div class="card-meta">${status}${rating}${tags}</div>
       <div class="card-links">${(i.bundles || []).map((b) =>
-        `<a class="card-link" href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.name)}</a>`
+        `<button type="button" class="card-link bundle-filter" data-bundle="${esc(b.name)}" title="Show only ${esc(b.name)}">${esc(b.name)}</button>`
       ).join("")}</div>
     </div>
   </article>`;
@@ -1261,8 +1263,9 @@ function render() {
     ${chipCell("authors")}
     ${chipCell(personField(i))}
     <td>${esc(i.publisher)}</td>
-    <td>${i.bundles.map(b => `<a class="tag tag-link" href="${esc(b.url)}" target="_blank" rel="noopener" title="${esc(b.name)}">${esc(bundleLabel(b.name))}</a>`)
+    <td>${i.bundles.map(bundleTag)
           .join("")}</td>
+    <td class="purchase-date">${esc(i.first_purchased || "")}</td>
     <td>${i.external_rating ? `${i.external_rating.toFixed(1)} <small>(${
           i.rating_source})</small>` : ""}</td>
     <td class="stars">${stars(i)}</td>
@@ -1279,8 +1282,9 @@ function render() {
     <td>${tagBadges(i.authors)}</td>
     <td>${tagBadges(person(i))}</td>
     <td>${esc(i.publisher)}</td>
-    <td>${i.bundles.map(b => `<a class="tag tag-link" href="${esc(b.url)}" target="_blank" rel="noopener" title="${esc(b.name)}">${esc(bundleLabel(b.name))}</a>`)
+    <td>${i.bundles.map(bundleTag)
           .join("")}</td>
+    <td class="purchase-date">${esc(i.first_purchased || "")}</td>
     <td>${i.external_rating ? `${i.external_rating.toFixed(1)} <small>(${
           i.rating_source})</small>` : ""}</td>
     <td class="stars">${stars(i)}</td>
@@ -1364,7 +1368,7 @@ const SECTION_FILTERS = {
 // value mapping its control expects. Mirrors stats.py's vocabularies.
 const TYPE_VALUES = {"E-books": "ebook", "Audiobooks": "audiobook",
                      "Comics": "comic", "Music/Soundtracks": "music",
-                     "Android apps": "android"};
+                     "Android apps": "android", "Videos": "video"};
 const ENRICHMENT_VALUES = {"Matched": "matched",
                            "Low confidence": "low_confidence",
                            "Unmatched": "unmatched", "Pending": "pending"};
@@ -1481,9 +1485,25 @@ async function closeEditor(redraw) {
   document.querySelector(`#catalog tbody .edit[data-id="${id}"]`)?.focus();
 }
 
+// A bundle tag filters the Library by its bundle. Nothing links a library
+// entitlement to an order, so a bundle has no Humble page of its own to
+// open any more.
+function bundleTag(b) {
+  return `<button type="button" class="tag tag-link bundle-filter" data-bundle="${esc(b.name)}" title="${esc(b.name)}">${esc(bundleLabel(b.name))}</button>`;
+}
+
+function filterByBundle(name) {
+  const f = chipFilters.bundle;
+  if (!f.chips.includes(name)) f.chips.push(name);
+  renderFilterChips();
+  render();
+}
+
 document.addEventListener("click", async (ev) => {
   const el = ev.target;
-  if (el.classList.contains("star")) {
+  if (el.classList.contains("bundle-filter")) {
+    filterByBundle(el.dataset.bundle);
+  } else if (el.classList.contains("star")) {
     const id = +el.dataset.id, n = +el.dataset.n;
     const item = items.find(i => i.id === id);
     await applyRating(id, n, item.my_rating === n ? null : n);  // click current to clear

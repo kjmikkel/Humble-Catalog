@@ -164,7 +164,7 @@ vm.createContext(sandbox);
 // tests need to drive state.
 const publish = `
 ;globalThis.__app = {
-  tagBadges, bundleLabel, person, personField, esc, highlight, chipFilters, passesChipFilters,
+  tagBadges, bundleLabel, filterByBundle, person, personField, esc, highlight, chipFilters, passesChipFilters,
   visible, render, scheduleRender, ROW_CAP, showAllRows, viewKey,
   restoreFilters, startFresh, keepRestored, getStatusFilter: () => statusFilter, stars, ratingForKey, applyRating, applyStatus, saved, ariaSortFor, tagCounts, shouldPostEnrichmentEdit, load, loadReview, shownRows,
   renderBulkBar, runBulk, undoBulk,

@@ -473,25 +473,7 @@ def _page(bundle=None):
         # Multi-byte text, then the data row with no newline between: a
         # character count would land inside the next row and lose it.
         _text_row("6e", "Bücher für alle\nzwei Zeilen — ✓"),
-        _row("e", tree))
-
-
-@pytest.mark.parametrize("text_row", [
-    "6e:T-10,abc",          # int() would accept the sign: pos goes back
-    "6e:T 10,abc",          # ...and surrounding whitespace
-    "6e:T10abc",            # no comma at all
-    "6e:T,abc",             # no digits
-    "6e:Tzz,abc",           # not hex
-])
-def test_a_malformed_text_row_ends_the_parse_instead_of_looping(text_row):
-    rows = list(bundle_preview._rows(_row(0, {"a": 1}) + text_row))
-    assert rows == [{"a": 1}]
-
-
-def test_a_row_nested_too_deep_to_parse_is_skipped():
-    deep = "[" * 100_000 + "]" * 100_000
-    rows = list(bundle_preview._rows(f"0:{deep}\n" + _row(1, {"a": 1})))
-    assert rows == [{"a": 1}]
+        _row("e", [tree]))
 
 
 def test_fetch_bundle_parses_the_flight_payload():
@@ -944,17 +926,15 @@ def _keyed_conn(tmp_path):
     reason.
     """
     conn = db.connect(tmp_path / "catalog.db")
-    conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                 "('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789')")
     for name, key_type in (("Cinder Vale", "steam"),
                            ("Verdant Reach", "uplay")):
         conn.execute(
             "INSERT INTO external_keys "
-            "(gamekey, machine_name, human_name, key_type, raw) "
-            "VALUES ('kv789', ?, ?, ?, ?)",
-            (name.lower().replace(" ", "") + "_" + key_type, name, key_type,
-             json.dumps({"human_name": name, "key_type": key_type})))
+            "(entitlement_id, machine_name, bundle_name, human_name, "
+            "key_type, raw) VALUES (?, ?, 'Humble Game Bundle: Key Vault', "
+            "?, ?, ?)",
+            ("ent-" + name, name.lower().replace(" ", ""), name, key_type,
+             json.dumps({"title": name, "type": key_type})))
     conn.commit()
     import_games.store_games(conn, "steam", [
         {"store_id": "440", "title": "Widget Quest",
@@ -1026,11 +1006,10 @@ def test_a_game_both_keyed_and_activated_is_not_flagged_as_keyed(tmp_path):
 def test_the_same_game_keyed_in_two_bundles_counts_once(tmp_path):
     conn = _keyed_conn(tmp_path)
     try:
-        conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                     "('kv790', 'Bundle One', 'https://example.invalid/kv790')")
-        conn.execute("INSERT INTO external_keys (gamekey, machine_name, "
-                     "human_name, key_type, raw) VALUES ('kv790', "
-                     "'cindervale_steam', 'Cinder Vale', 'steam', NULL)")
+        conn.execute("INSERT INTO external_keys (entitlement_id, "
+                     "machine_name, bundle_name, human_name, key_type, raw) "
+                     "VALUES ('ent-2', 'cindervale', 'Bundle One', "
+                     "'Cinder Vale', 'steam', NULL)")
         conn.commit()
         tier = bundle_preview.preview(conn, _keyed_bundle())["tiers"][0]
     finally:
@@ -1415,12 +1394,13 @@ def _listing():
         title="Book Bundles")
 
 
-def test_live_bundles_lists_the_books_and_games_on_the_listing():
+def test_live_bundles_lists_every_kind_on_the_listing():
     live = bundle_preview.live_bundles(http=_http(_listing()))
     assert [(b["kind"], b["name"]) for b in live] == [
         ("books", "Humble Book Bundle: Lantern & Lockpick"),
         ("books", "Humble Book Bundle: The World of Examplia"),
         ("games", "Widget Quest Collection"),
+        ("software", "Sample Voice Pack"),
     ]
 
 
@@ -1432,18 +1412,25 @@ def test_live_bundles_carry_an_absolute_humble_url_and_end_date():
 
 def test_live_bundles_never_link_anywhere_but_a_humble_bundle_page():
     urls = [b["url"] for b in bundle_preview.live_bundles(http=_http(_listing()))]
-    assert all(u.startswith("https://www.humblebundle.com/books/")
-               or u.startswith("https://www.humblebundle.com/games/") for u in urls)
-    assert not any(".." in u or "example.test" in u or "software" in u
-                   for u in urls)
+    assert all(u.startswith(tuple(f"https://www.humblebundle.com/{kind}/" for kind in
+                                  ("books", "games", "software"))) for u in urls)
+    assert not any(".." in u or "example.test" in u for u in urls)
 
 
-def test_live_bundles_fetch_only_the_two_listing_pages():
+def test_live_bundles_fetch_only_the_listing_pages():
     http = _http(_listing())
     bundle_preview.live_bundles(http=http)
     asked = [c.args[1] for c in http.request.call_args_list]
     assert asked == ["https://www.humblebundle.com/books",
-                     "https://www.humblebundle.com/games"]
+                     "https://www.humblebundle.com/games",
+                     "https://www.humblebundle.com/software"]
+
+
+def test_live_bundles_list_software_bundles_too():
+    page = _next_page(_row("a", {"products": [
+        _product("/software/example-tools", "Example Tools")]}))
+    assert [(b["kind"], b["name"]) for b in bundle_preview.live_bundles(
+        http=_http(page))] == [("software", "Example Tools")]
 
 
 def test_a_listing_without_its_data_block_says_so():
@@ -1464,3 +1451,36 @@ def test_a_listing_whose_products_are_not_the_expected_shape_lists_nothing():
     page = _next_page(_row("a", {"products": [
         {"productKey": "k", "url": ["/books/x"], "title": 7}]}))
     assert bundle_preview.live_bundles(http=_http(page)) == []
+
+
+@pytest.mark.parametrize("method", ["other_key", "other-key", "external_key"])
+def test_a_key_for_no_store_is_not_named_as_an_unimported_store(tmp_path, method):
+    # Found 2026-12-31: five live bundles told the owner to import a store
+    # called "other_key".
+    bundle = _keyed_bundle()
+    bundle["tier_item_data"]["quartzmeridian_examplegames"] = {
+        "human_name": "Quartz Meridian", "item_content_type": "game",
+        "platforms_and_oses": {"game": {method: []}}}
+    bundle["tier_display_data"]["initial"]["tier_item_machine_names"].append(
+        "quartzmeridian_examplegames")
+    conn = _keyed_conn(tmp_path)
+    try:
+        report = bundle_preview.preview(conn, bundle)
+    finally:
+        conn.close()
+    assert "Quartz Meridian" in str(report)
+    assert report["unimported_stores"] == []
+
+
+@pytest.mark.parametrize("stores, advised", [
+    (["drivethrurpg"], False), (["drivethrurpg", "gog"], True)])
+def test_importing_is_advised_only_for_a_store_that_can_be(tmp_path, stores, advised):
+    conn = _keyed_conn(tmp_path)
+    try:
+        report = bundle_preview.preview(conn, _keyed_bundle())
+    finally:
+        conn.close()
+    text = bundle_preview.format_report({**report, "game_matching": True,
+                                         "unimported_stores": stores})
+    assert "delivers on 'drivethrurpg'" in text
+    assert ("import-games" in text) is advised

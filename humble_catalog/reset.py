@@ -3,8 +3,9 @@ from humble_catalog import db
 
 # Deleted in this order so PRAGMA foreign_keys = ON is always satisfied:
 # every child/association table before the items and bundles it references.
-# user_item_data, raw_orders, and source_cache are deliberately absent -
-# they are the preserved layer a rebuild reads from.
+# user_item_data, raw_library, raw_orders, purchase_dates and source_cache
+# are deliberately absent - they are the preserved layer a rebuild reads
+# from (raw_orders only to recognise books the old order API classified).
 DERIVED_TABLES = ("item_bundles", "downloads", "external_keys", "enrichment",
                   "merges", "dismissed_pairs", "run_status", "items", "bundles")
 
@@ -27,8 +28,9 @@ def run(db_path="catalog.db", _conn=None, _input=None):
         n_items = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
         print(f"This wipes the derived catalog ({n_items} items): items, "
               "bundles, enrichment, merges, and dedupe state.\n"
-              "Downloads (raw_orders, source_cache), cover files, and your "
-              "ratings/tags/comments are kept.\n"
+              "Downloads (raw_library, raw_orders, purchase_dates, "
+              "source_cache), cover files, and your ratings/tags/comments "
+              "are kept.\n"
               "Hand edits, type overrides, and merges are NOT kept.")
         try:
             answer = ask("Type RESET to continue: ").strip()
@@ -49,6 +51,10 @@ def run(db_path="catalog.db", _conn=None, _input=None):
             "OR user_comment IS NOT NULL OR read_status != 'unread'")
         for table in DERIVED_TABLES:
             conn.execute(f"DELETE FROM {table}")
+        # The old order API's keys, kept by the schema 14 migration until
+        # the first library harvest: derived like the rest, and nothing can
+        # rebuild them, so they go rather than outlive the reset.
+        conn.execute("DROP TABLE IF EXISTS external_keys_legacy")
         conn.commit()
         print(f"Reset {n_items} items. Rebuild with: reparse, then harvest "
               "(a no-op if cached), then enrich.")

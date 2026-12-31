@@ -7,6 +7,8 @@ backups/
 .playwright-profile/
 .secrets/
 *.env
+# leak_check.py's own exceptions: each names something the library holds
+leak_allowed.local.txt
 
 # serve --lan: pairing token, certificate authority and its private key
 lan/

@@ -134,19 +134,15 @@ function renderKeys() {
         ? ` <span class="key-near">~ ${esc(r.near_match.owned_title)} (${
             r.near_match.score.toFixed(2)})?</span>` : ""}</td>
       <td>${esc(r.key_type_label || "")}</td>
-      <td>${r.bundle_url
-        ? `<a class="tag tag-link" href="${esc(r.bundle_url)}" target="_blank"
-             rel="noopener">${esc(r.bundle || "")}</a>`
-        : esc(r.bundle || "")}</td>
-      <td>${esc((r.purchased_at || "").slice(0, 10))}</td>
+      <td>${esc(r.bundle || "")}</td>
+      <td class="purchase-date">${esc(r.purchased_at || "")}</td>
       <td>${esc(keyWhen(r))}</td>
       <td>${r.revealed ? "yes" : "no"}</td>
       <td>${esc((KEY_STATES.find((s) => s.state === r.state) || {}).label
                 || r.state)}</td>
       <td class="key-actions-cell">${
         r.hidden_at ? esc(r.hidden_at.slice(0, 10)) + " " : ""}${READ_ONLY ? "" : `<button
-        class="key-hide" data-gamekey="${esc(r.gamekey)}"
-        data-machine="${esc(r.machine_name)}"
+        class="key-hide" data-key-id="${esc(r.key_id)}"
         aria-label="${r.hidden_at ? "Unhide" : "Hide"}: ${esc(r.product || "")}">${
         r.hidden_at ? "unhide" : "hide"}</button>`}</td>
     </tr>`).join("")}</tbody></table>
@@ -159,15 +155,14 @@ function renderKeys() {
 // report now costs, as it was at the ~2.5s it used to. Same trade the
 // statistics panel made -- touch the mutation call site rather than
 // reload everything.
-async function toggleKeyHidden(gamekey, machine) {
-  const row = keyRows.find(
-    (r) => r.gamekey === gamekey && r.machine_name === machine);
+async function toggleKeyHidden(keyId) {
+  const row = keyRows.find((r) => r.key_id === keyId);
   if (!row) return;
   const path = row.hidden_at ? "/api/keys/unhide" : "/api/keys/hide";
   const resp = await fetch(path, {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({gamekey, machine_name: machine}),
+    body: JSON.stringify({key_id: keyId}),
   });
   if (!resp.ok) return;
   row.hidden_at = row.hidden_at ? null : new Date().toISOString();
@@ -186,7 +181,7 @@ async function toggleKeyHidden(gamekey, machine) {
 $("#keys-panel").addEventListener("click", (ev) => {
   const hide = ev.target.closest?.(".key-hide");
   if (hide) {
-    toggleKeyHidden(hide.dataset.gamekey, hide.dataset.machine);
+    toggleKeyHidden(hide.dataset.keyId);
     return;
   }
   const chip = ev.target.closest?.(".key-chip");

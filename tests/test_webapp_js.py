@@ -509,7 +509,7 @@ def test_a_bundle_cell_starts_at_the_part_that_names_the_bundle():
         "name": "Humble Book Bundle: Example Harbor Tales",
         "url": "https://example.invalid/b2"}]))
     assert ('title="Humble Book Bundle: Example Harbor Tales">'
-            'Example Harbor Tales</a>') in html
+            'Example Harbor Tales</button>') in html
 
 
 def test_bundle_label_drops_only_what_every_bundle_shares():
@@ -1419,34 +1419,30 @@ def test_active_filter_remove_buttons_avoid_the_tag_x_class():
 
 
 _KEY_PAYLOAD = """{
-  total: 5, reported: 4, expiring: 1, stale_hides: 0, missing_keys: [],
+  total: 5, reported: 4, expiring: 1, stale_hides: 0,
   counts: {matched: 1, unredeemed: 2, uncertain: 1, uncheckable: 1},
   libraries: {steam: {count: 2, imported_at: "2026-07-25T00:00:00"}},
   rows: [
-    {product: "Amber Hollow", machine_name: "amberhollow_ex", gamekey: "kv789",
-     store: "steam", key_type_label: "Steam",
+    {product: "Amber Hollow", machine_name: "amberhollow_ex",
+     key_id: "ent-amberhollow", store: "steam", key_type_label: "steam",
      bundle: "Humble Game Bundle: Expiring Keys",
-     bundle_url: "https://example.invalid/kv789",
-     purchased_at: "2024-01-02T00:00:00", expires: "2099-08-11T00:00:00+00:00",
+     expires: "2099-08-11T00:00:00+00:00",
      expired: false, days_left: 12, revealed: true, state: "unredeemed",
      hidden_at: null, near_match: null},
-    {product: "Starfall Rally Turbo", machine_name: "srt_ex", gamekey: "kv789",
-     store: "steam", key_type_label: "Steam",
+    {product: "Starfall Rally Turbo", machine_name: "srt_ex",
+     key_id: "ent-srt", store: "steam", key_type_label: "steam",
      bundle: "Humble Game Bundle: Key Vault",
-     bundle_url: "https://example.invalid/kv789", purchased_at: null,
      expires: null, expired: false, days_left: null, revealed: false,
      state: "uncertain", hidden_at: null,
      near_match: {owned_title: "Starfall Rally", score: 0.86}},
-    {product: "Verdant Reach", machine_name: "verdantreach_ex", gamekey: "kv789",
-     store: "uplay", key_type_label: "Uplay",
-     bundle: "Humble Game Bundle: Key Vault", bundle_url: null,
-     purchased_at: null,
-     expires: null, expired: false, days_left: null, revealed: false,
-     state: "uncheckable", hidden_at: null, near_match: null},
-    {product: "Cinder Vale", machine_name: "cindervale_ex", gamekey: "kv789",
-     store: "steam", key_type_label: "Steam",
+    {product: "Verdant Reach", machine_name: "verdantreach_ex",
+     key_id: "ent-verdantreach", store: "uplay", key_type_label: "uplay",
      bundle: "Humble Game Bundle: Key Vault",
-     bundle_url: "https://example.invalid/kv789", purchased_at: null,
+     expires: null, expired: false, days_left: null, revealed: false,
+     state: "uncheckable", purchased_at: "2023-05-06", hidden_at: null, near_match: null},
+    {product: "Cinder Vale", machine_name: "cindervale_ex",
+     key_id: "ent-cindervale", store: "steam", key_type_label: "steam",
+     bundle: "Humble Game Bundle: Key Vault",
      expires: null, expired: false, days_left: null, revealed: true,
      state: "unredeemed", hidden_at: "2026-07-31T00:00:00+00:00",
      near_match: null}
@@ -1576,15 +1572,6 @@ def test_the_keys_section_markup_exists():
     assert '<script src="/static/keys.js"></script>' in html
 
 
-def test_the_bundle_column_links_to_the_bundle():
-    # Same markup as the Library table's bundle tags, so a bundle name
-    # behaves the same wherever it appears.
-    html = _with_keys('(app.renderKeys(), dom.writes["#keys-panel"])')
-    assert ('<a class="tag tag-link" href="https://example.invalid/kv789"'
-            in html)
-    assert 'rel="noopener"' in html
-
-
 def test_a_bundle_with_no_url_renders_as_plain_text():
     # A row whose bundle carries no url must still show its name rather
     # than an <a> pointing at nothing.
@@ -1682,6 +1669,34 @@ def test_the_table_offers_hide_and_unhide():
     assert ">unhide</button>" in html
     assert "2026-07-31" in html
 
+
+
+def test_the_key_table_has_no_bundle_link():
+    # Humble's library carries no order link since the 2026-11 redesign.
+    html = _with_keys('(app.renderKeys(), dom.writes["#keys-panel"])')
+    assert "Humble Game Bundle: Expiring Keys" in html
+    assert "tag-link" not in html and "<a " not in html
+
+
+def test_the_hide_button_carries_the_key_id():
+    html = _with_keys('(app.renderKeys(), dom.writes["#keys-panel"])')
+    assert 'data-key-id="ent-amberhollow"' in html
+    assert "data-gamekey" not in html
+
+
+def test_hiding_posts_the_key_id_and_nothing_else():
+    sent = _with_keys("""(async () => {
+      const posts = [];
+      app.setFetch(async (url, opts) => {
+        posts.push([url, opts && opts.body]);
+        return {ok: true, json: async () => ({ok: true})};
+      });
+      await app.toggleKeyHidden("ent-amberhollow");
+      await app.toggleKeyHidden("ent-cindervale");
+      return posts;
+    })()""")
+    assert sent == [["/api/keys/hide", '{"key_id":"ent-amberhollow"}'],
+                    ["/api/keys/unhide", '{"key_id":"ent-cindervale"}']]
 
 # A bulk write is followed by load(), which drives every panel loader.
 # Answering them all matters: loadDupes() reading the wrong shape leaves
@@ -1923,7 +1938,7 @@ _CHOICE_REPORT = {
     "keyed_items": [{"offered": "Cinder Vale", "owned_title": "Cinder Vale",
                      "score": 1.0, "key_type": "steam",
                      "bundle": "Humble Game Bundle: Key Vault"}],
-    "extras": ["Sample Ambience Pack"], "claimed": False,
+    "extras": ["Sample Ambience Pack"],
     "libraries": {"steam": {"count": 3, "imported_at": "2026-08-01T10:00:00",
                             "source": "test", "source_timestamp": None}},
     "unimported_stores": ["gog"],
@@ -1978,16 +1993,21 @@ def test_choice_panel_omits_empty_sections():
     assert "never been imported" not in html
 
 
-def test_choice_panel_shows_the_error_from_a_stale_session():
+def test_choice_panel_shows_the_error_when_humble_changed_the_page():
     html = eval_js(
         """(async () => {
              app.setFetch(() => Promise.resolve(
                {ok: false, json: () => Promise.resolve(
-                 {error: "Humble session expired -- run login, then try again."})}));
+                 {error: "no Humble Choice data on that page"})}));
              await app.previewChoice();
              return dom.writes["#choice-panel"];
            })()""")
-    assert "session expired" in html
+    assert "no Humble Choice data" in html
+
+
+def test_choice_panel_says_so_when_the_page_showed_no_price():
+    html = _render_choice(dict(_CHOICE_REPORT, price=None))
+    assert "price not shown" in html
 
 
 def test_render_choice_preview_before_any_fetch_draws_nothing():
@@ -2122,7 +2142,7 @@ def test_read_only_rows_have_no_editing_controls():
                    'class="override"', 'data-n="'):
         assert marker not in html, marker
     assert "★★★★" in html                      # the rating, as text
-    assert "downloads?key=k1" in html          # the download link stays
+    assert 'data-bundle="Bundle One"' in html  # the bundle filter stays
     assert "Unread" in html                    # status as text
 
 
@@ -2201,7 +2221,8 @@ def test_cards_carry_the_title_series_and_download_link():
     assert html.count("</article>") == 1
     assert "The Quiet Harbor: A Novel" in html
     assert "Harbor Tales #2" in html
-    assert 'class="card-link" href="https://www.humblebundle.com/downloads?key=k1"' in html
+    assert 'class="card-link bundle-filter" data-bundle="Bundle One"' in html
+    assert "humblebundle.com" not in html
     assert "★★★★" in html and "epub, pdf" in html
 
 
@@ -4631,10 +4652,11 @@ def _kinds(html):
     return html[start:html.index("</div>", start)]
 
 
-def test_the_switch_names_both_kinds_with_their_counts():
+def test_the_switch_names_every_kind_with_its_count():
     kinds = _kinds(_browse(_LIVE)["html"])
     assert re.search(r'data-kind="books"[^>]*aria-pressed="true"[^>]*>Books \(1\)<', kinds)
     assert re.search(r'data-kind="games"[^>]*aria-pressed="false"[^>]*>Games \(1\)<', kinds)
+    assert re.search(r'data-kind="software"[^>]*aria-pressed="false"[^>]*>Software \(0\)<', kinds)
 
 
 def test_books_are_shown_first_and_alone():
@@ -5017,3 +5039,112 @@ def test_keep_this_one_names_the_item_it_keeps():
     b = _item(id=2, name="Building Widget Services, 2nd Edition", bundles=["B"])
     html = eval_js("app.dupeCard(%s, %s)" % (json.dumps(a), json.dumps(b)))
     assert 'aria-label="Keep this one: Building Widget Services 2e"' in html
+
+
+def test_a_bundle_tag_is_a_filter_button_not_a_link():
+    # Nothing links an entitlement to an order any more, so a bundle has
+    # no page of its own to open; the tag filters the Library instead.
+    html = _rendered(_item(bundles=[{"name": "Bundle One"}]))
+    assert ('<button type="button" class="tag tag-link bundle-filter" '
+            'data-bundle="Bundle One"') in html
+    assert "<a " not in html.split("bundle-filter")[1].split("</td>")[0]
+
+
+def test_a_bundle_tag_filters_the_library_by_that_bundle():
+    one = json.dumps(_item(id=1, bundles=[{"name": "Bundle One"}]))
+    two = json.dumps(_item(id=2, bundles=[{"name": "Bundle Two"}]))
+    got = eval_js(
+        """(() => {
+             app.setItems([%s, %s]);
+             for (const f of Object.values(app.chipFilters)) {
+               f.chips = []; f.text = "";
+             }
+             app.setFlag("");
+             app.filterByBundle("Bundle One");
+             app.filterByBundle("Bundle One");
+             return {chips: app.chipFilters.bundle.chips,
+                     ids: app.visible().map(i => i.id)};
+           })()""" % (one, two))
+    assert got == {"chips": ["Bundle One"], "ids": [1]}
+
+
+def test_a_saved_first_purchased_column_is_kept():
+    # A selection saved before the 2026-11 redesign works again.
+    got = eval_js(
+        """(async () => {
+             app.setStored("hc-export-columns",
+                           JSON.stringify(["title", "first_purchased", "bundles"]));
+             app.loadColumnSelection();
+             return app.getExportColumns();
+           })()""")
+    assert got == ["title", "first_purchased", "bundles"]
+
+
+# -- Purchase dates ------------------------------------------------------
+
+
+def test_sort_by_purchase_date_keeps_blanks_last_both_ways():
+    # An unknown date is not the oldest one, and not the newest either.
+    catalog = [_item(id=1, name="Beta", first_purchased="2020-01-01"),
+               _item(id=2, name="Alpha", first_purchased=None),
+               _item(id=3, name="Gamma", first_purchased="2019-01-01")]
+    assert _sorted_names(catalog, "first_purchased", asc=True) == [
+        "Gamma", "Beta", "Alpha"]
+    assert _sorted_names(catalog, "first_purchased", asc=False) == [
+        "Beta", "Gamma", "Alpha"]
+
+
+def _cells(row_html):
+    return re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.S)
+
+
+def _library_headers():
+    html = (Path(__file__).parent.parent / "humble_catalog" / "webapp"
+            / "static" / "index.html").read_text(encoding="utf-8")
+    head = re.search(r'<table id="catalog".*?<thead>(.*?)</thead>', html, re.S).group(1)
+    return re.findall(r"<th[^>]*>.*?</th>", head, re.S)
+
+
+def test_the_library_row_shows_the_purchase_date_under_its_header():
+    headers = _library_headers()
+    at = next(n for n, th in enumerate(headers) if "First purchased" in th)
+    assert 'data-sort="first_purchased"' in headers[at]
+    assert 'data-sort="bundle"' in headers[at - 1]
+    cells = _cells(_rendered(_item(first_purchased="2019-03-02")))
+    assert len(cells) == len(headers)
+    assert cells[at] == "2019-03-02"
+    assert _cells(_rendered(_item(first_purchased=None)))[at] == ""
+
+
+def test_the_edit_row_keeps_the_purchase_date_in_its_column():
+    html = eval_js("""(() => {
+      app.setItems([%s]);
+      app.setEditing(1, {genre: [], authors: [], narrator: [],
+                         illustrator: [], user_tags: []});
+      app.render();
+      return dom.writes["#catalog tbody"];
+    })()""" % json.dumps(_item(first_purchased="2019-03-02")))
+    assert "edit-save" in html
+    assert re.search(r'<td class="purchase-date">2019-03-02</td>', html)
+    assert len(re.findall(r"<td[ >]", html)) == len(_library_headers())
+
+
+def test_the_keys_table_shows_the_purchase_date_after_the_bundle():
+    html = _with_keys("""(() => {
+      app.setKeyStates(["uncheckable"]);
+      app.renderKeys();
+      const before = dom.writes["#keys-panel"];
+      return before;
+    })()""")
+    headers = re.findall(r"<th[^>]*>(.*?)</th>", html)
+    assert headers[headers.index("Bundle") + 1] == "Purchased"
+    row = re.search(r"<tbody><tr.*?</tr>", html, re.S).group(0)
+    assert len(_cells(row)) == len(headers)
+    assert _cells(row)[headers.index("Purchased")] == "2023-05-06"
+
+
+def test_the_sign_in_instruction_says_to_wait_for_the_window():
+    # Final review: closing it early loses the sign-in; it closes itself.
+    text = eval_js("app.TAKEOVER_TEXT.login")
+    assert "closes by itself" in text
+    assert "close that window" not in text

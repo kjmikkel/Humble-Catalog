@@ -65,8 +65,8 @@ def test_index_marks_narrator_and_bundle_sortable():
     assert 'data-sort="narrator"' in html
     assert 'data-sort="bundle"' in html
     assert 'data-sort="read_status"' in html
-    # every sortable header carries an indicator slot (Status added an 11th)
-    assert html.count('class="sort-ind"') == 11
+    # every sortable header carries an indicator slot (First purchased is the 12th)
+    assert html.count('class="sort-ind"') == 12
 
 def test_only_the_table_scrolls_sideways():
     static = (Path(__file__).parent.parent / "humble_catalog" / "webapp"
@@ -154,9 +154,14 @@ def test_the_library_table_gives_name_the_widest_column():
            / "static" / "style.css").read_text(encoding="utf-8")
     assert "table-layout: fixed" in _css_rule(css, "#catalog")
     widths = _library_column_widths(css)
-    # Every one of the 14 headers has a width, or fixed layout splits the
-    # remainder evenly among the unsized ones and the shares mean nothing.
-    assert len(widths) == 14, sorted(widths)
+    # Every header has a width, or fixed layout splits the remainder among
+    # the unsized ones. Compared with the page rather than counted: a new
+    # column once passed a count while its header lay under the next one.
+    html = _index_html()
+    head = html[html.index('<table id="catalog">'):html.index("</thead>")]
+    headers = {sort or cls for sort, cls in re.findall(
+        r'<th (?:data-sort="(\w+)"|class="col-(\w+)")', head)}
+    assert set(widths) == headers
     assert max(widths, key=widths.get) == "name"
     assert widths["bundle"] < widths["name"]
     # No cap on the sum any more: it used to be held inside a 1440 px
@@ -174,6 +179,13 @@ def test_text_columns_are_at_least_nine_characters_wide():
     widths = _library_column_widths(css)
     for column in ("genre", "series", "authors", "narrator", "publisher", "bundle"):
         assert widths[column] >= 5.8, (column, widths[column])
+
+
+def test_a_purchase_date_stays_on_one_line():
+    # "2019-03-02" may otherwise break after a hyphen, in both tables.
+    css = (Path(__file__).parent.parent / "humble_catalog" / "webapp"
+           / "static" / "style.css").read_text(encoding="utf-8")
+    assert "white-space: nowrap" in _css_rule(css, ".purchase-date")
 
 
 def test_every_library_header_has_a_column_hook():
@@ -413,12 +425,12 @@ def test_search_box_has_title_typeahead():
 
 def _seed(dbp):
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles VALUES ('k1','Bundle One','http://b1','2020-01-01')")
+    conn.execute("INSERT INTO bundles VALUES ('Bundle One')")
     cur = conn.execute(
         "INSERT INTO items (machine_name, name, type, publisher) "
         "VALUES ('asr','All Systems Red','ebook','Example Press')")
     item_id = cur.lastrowid
-    conn.execute("INSERT INTO item_bundles VALUES (?, 'k1')", (item_id,))
+    conn.execute("INSERT INTO item_bundles VALUES (?, 'Bundle One')", (item_id,))
     cands = [{"source": "hardcover", "title": "All Systems Red",
               "authors": ["Martha Wells"], "genre": "SF", "series": None,
               "series_number": None, "rating": 4.3, "narrator": None,
@@ -1104,11 +1116,11 @@ def test_export_xlsx_post_rejects_a_bad_body(tmp_path):
 
 def _seed_pair(dbp, type_b="ebook"):
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles VALUES ('k1','Bundle One','http://b1',NULL)")
-    conn.execute("INSERT INTO bundles VALUES ('k2','Bundle Two','http://b2',NULL)")
+    conn.execute("INSERT INTO bundles VALUES ('Bundle One')")
+    conn.execute("INSERT INTO bundles VALUES ('Bundle Two')")
     ids = []
-    for mn, name, typ, gk in [("m1", "Book 2e", "ebook", "k1"),
-                              ("m2", "Book, 2nd Edition", type_b, "k2")]:
+    for mn, name, typ, gk in [("m1", "Book 2e", "ebook", "Bundle One"),
+                              ("m2", "Book, 2nd Edition", type_b, "Bundle Two")]:
         cur = conn.execute(
             "INSERT INTO items (machine_name, name, type) VALUES (?,?,?)",
             (mn, name, typ))
@@ -2093,15 +2105,13 @@ def test_api_keys_matches_the_report_over_the_same_db(tmp_path):
     # A reshaping of report(), never a second count -- the /api/stats rule.
     dbp = tmp_path / "t.db"
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles (gamekey, name, url, purchased_at) "
-                 "VALUES ('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789', '2024-01-02T00:00:00')")
     conn.execute(
         "INSERT INTO external_keys "
-        "(gamekey, machine_name, human_name, key_type, raw) "
-        "VALUES ('kv789', 'cindervale_ex', 'Cinder Vale', 'steam', ?)",
-        (json.dumps({"human_name": "Cinder Vale", "key_type": "steam",
-                     "machine_name": "cindervale_ex"}),))
+        "(entitlement_id, machine_name, bundle_name, human_name, key_type, raw) "
+        "VALUES ('ent-1', 'cindervale_ex', 'Humble Game Bundle: Key Vault', "
+        "'Cinder Vale', 'steam', ?)",
+        (json.dumps({"title": "Cinder Vale", "type": "steam",
+                     "revealed": False}),))
     conn.commit()
     conn.close()
     client = create_app(db_path=str(dbp)).test_client()
@@ -2124,20 +2134,17 @@ def test_api_keys_of_an_empty_catalog_is_well_formed(tmp_path):
 
 
 def _keyed_db(tmp_path, hidden=()):
-    """A catalog with one bundle and one steam key, plus any hides."""
+    """A catalog with one steam key, plus hides on any entitlement ids."""
     dbp = tmp_path / "t.db"
     conn = db.connect(dbp)
-    conn.execute("INSERT INTO bundles (gamekey, name, url) VALUES "
-                 "('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789')")
-    conn.execute("INSERT INTO external_keys "
-                 "(gamekey, machine_name, human_name, key_type, raw) "
-                 "VALUES ('kv789', 'cindervale_steam', 'Cinder Vale', "
-                 "'steam', '{}')")
-    for machine in hidden:
+    conn.execute("INSERT INTO external_keys (entitlement_id, machine_name, "
+                 "bundle_name, human_name, key_type, raw) VALUES "
+                 "('ent-cindervale', 'cindervale_steam', "
+                 "'Humble Game Bundle: Key Vault', 'Cinder Vale', 'steam', '{}')")
+    for key_id in hidden:
         conn.execute(
-            "INSERT INTO hidden_keys (gamekey, machine_name, hidden_at) "
-            "VALUES ('kv789', ?, '2026-07-31T00:00:00+00:00')", (machine,))
+            "INSERT INTO hidden_keys (entitlement_id, hidden_at) "
+            "VALUES (?, '2026-07-31T00:00:00+00:00')", (key_id,))
     conn.commit()
     conn.close()
     return dbp
@@ -2146,8 +2153,8 @@ def _keyed_db(tmp_path, hidden=()):
 def _hides(dbp):
     conn = db.connect(dbp)
     try:
-        return [(r["machine_name"], r["hidden_at"]) for r in
-                conn.execute("SELECT machine_name, hidden_at FROM hidden_keys")]
+        return [(r["entitlement_id"], r["hidden_at"]) for r in
+                conn.execute("SELECT entitlement_id, hidden_at FROM hidden_keys")]
     finally:
         conn.close()
 
@@ -2155,11 +2162,10 @@ def _hides(dbp):
 def test_hiding_a_key_records_it(tmp_path):
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/keys/hide", json={
-        "gamekey": "kv789", "machine_name": "cindervale_steam"})
+    resp = client.post("/api/keys/hide", json={"key_id": "ent-cindervale"})
     assert resp.status_code == 200
-    (machine, hidden_at), = _hides(dbp)
-    assert machine == "cindervale_steam"
+    (key_id, hidden_at), = _hides(dbp)
+    assert key_id == "ent-cindervale"
     # Stamped server-side, so a wrong client clock cannot write a wrong date.
     assert hidden_at.startswith("20")
 
@@ -2169,7 +2175,7 @@ def test_hiding_twice_keeps_the_first_timestamp(tmp_path):
     # second decision, so INSERT OR IGNORE rather than OR REPLACE.
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
-    body = {"gamekey": "kv789", "machine_name": "cindervale_steam"}
+    body = {"key_id": "ent-cindervale"}
     client.post("/api/keys/hide", json=body)
     first = _hides(dbp)[0][1]
     client.post("/api/keys/hide", json=body)
@@ -2179,30 +2185,29 @@ def test_hiding_twice_keeps_the_first_timestamp(tmp_path):
 def test_hiding_an_unknown_key_is_rejected(tmp_path):
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/keys/hide", json={
-        "gamekey": "kv789", "machine_name": "no_such_steam"})
+    resp = client.post("/api/keys/hide", json={"key_id": "ent-nosuchkey"})
     assert resp.status_code == 400
     assert _hides(dbp) == []
 
 
-def test_hiding_needs_both_identifiers(tmp_path):
+def test_hiding_needs_a_key_id(tmp_path):
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
     assert client.post("/api/keys/hide", json={}).status_code == 400
-    assert client.post("/api/keys/hide",
-                       json={"gamekey": "kv789"}).status_code == 400
+    assert client.post("/api/keys/hide", json={"key_id": ""}).status_code == 400
+    assert client.post("/api/keys/hide", json={"key_id": 7}).status_code == 400
+    # The old pair is not a key_id any more.
     assert client.post("/api/keys/hide", json={
-        "gamekey": "kv789", "machine_name": ""}).status_code == 400
+        "gamekey": "kv789", "machine_name": "cindervale_steam"}).status_code == 400
 
 
 def test_unhiding_works_on_a_hide_whose_key_is_gone(tmp_path):
     # Deliberately asymmetric with hide. Requiring the key to exist would
     # make exactly the stale hides un-unhideable -- and every hide is
     # stale straight after a reset, which is when they most need removing.
-    dbp = _keyed_db(tmp_path, hidden=["ghost_steam"])
+    dbp = _keyed_db(tmp_path, hidden=["ent-ghost"])
     client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/keys/unhide", json={
-        "gamekey": "kv789", "machine_name": "ghost_steam"})
+    resp = client.post("/api/keys/unhide", json={"key_id": "ent-ghost"})
     assert resp.status_code == 200
     assert _hides(dbp) == []
 
@@ -2210,16 +2215,16 @@ def test_unhiding_works_on_a_hide_whose_key_is_gone(tmp_path):
 def test_unhiding_something_not_hidden_is_a_no_op(tmp_path):
     dbp = _keyed_db(tmp_path)
     client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/keys/unhide", json={
-        "gamekey": "kv789", "machine_name": "never_hidden"})
+    resp = client.post("/api/keys/unhide", json={"key_id": "ent-neverhidden"})
     assert resp.status_code == 200
 
 
 def test_a_hidden_key_reaches_the_api_annotated(tmp_path):
-    dbp = _keyed_db(tmp_path, hidden=["cindervale_steam"])
+    dbp = _keyed_db(tmp_path, hidden=["ent-cindervale"])
     client = create_app(db_path=str(dbp)).test_client()
     rows = client.get("/api/keys").get_json()["rows"]
     assert [r["hidden_at"] for r in rows] == ["2026-07-31T00:00:00+00:00"]
+    assert [r["key_id"] for r in rows] == ["ent-cindervale"]
 
 
 def _seed_editions(dbp):
@@ -2275,7 +2280,6 @@ _CHOICE_HUB = {
     "baseSubscriptionPrice|money": {"currency": "EUR", "amount": 11.99},
     "contentChoiceOptions": {
         "title": "January 2031",
-        "contentChoiceState": {"initial": {"choices_made": []}},
         "contentChoiceData": {"extras": [], "game_data": {
             "lanternlockpick_choice": {"title": "Lantern & Lockpick",
                                        "delivery_methods": ["steam"]}}}},
@@ -2287,7 +2291,7 @@ def test_choice_preview_returns_the_report(tmp_path, monkeypatch):
     dbp = tmp_path / "t.db"
     _seed(dbp)
     monkeypatch.setattr(choice_preview, "fetch_choice",
-                        lambda client=None: _CHOICE_HUB)
+                        lambda http=None: _CHOICE_HUB)
     client = create_app(db_path=str(dbp)).test_client()
     resp = client.post("/api/choice-preview", json={})
     assert resp.status_code == 200
@@ -2296,9 +2300,8 @@ def test_choice_preview_returns_the_report(tmp_path, monkeypatch):
 
 def test_choice_preview_refuses_a_bad_body_before_fetching(tmp_path,
                                                           monkeypatch):
-    # Issue #20: a malformed request reached fetch_choice, which builds a
-    # client from saved cookies -- a Playwright launch -- and answered 500
-    # wherever no browser is installed. The refusal has to come first.
+    # Issue #20: a malformed request reached fetch_choice, which at
+    # the time launched a browser, and answered 500 where there was none. The refusal has to come first.
     from humble_catalog import choice_preview
     calls = []
     monkeypatch.setattr(choice_preview, "fetch_choice",
@@ -2315,33 +2318,13 @@ def test_choice_preview_refuses_a_bad_body_before_fetching(tmp_path,
     assert calls == []
 
 
-def test_choice_preview_answers_409_for_a_stale_session(tmp_path, monkeypatch):
-    # 409, not 401: nothing about the viewer's own authorization is wrong,
-    # and the fix is a command the owner runs elsewhere. Reusing 401 would
-    # invite someone to add a login prompt to the viewer -- and
-    # manual_login blocks on a browser window the server cannot see.
-    from humble_catalog import choice_preview, humble_api
-
-    dbp = tmp_path / "t.db"
-    _seed(dbp)
-
-    def stale(client=None):
-        raise humble_api.NotLoggedIn("no usable HumbleBundle session")
-
-    monkeypatch.setattr(choice_preview, "fetch_choice", stale)
-    client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/choice-preview", json={})
-    assert resp.status_code == 409
-    assert "login" in resp.get_json()["error"]
-
-
 def test_choice_preview_answers_400_for_a_month_it_cannot_read(tmp_path,
                                                                monkeypatch):
     from humble_catalog import choice_preview
     dbp = tmp_path / "t.db"
     _seed(dbp)
 
-    def boom(client=None):
+    def boom(http=None):
         raise ValueError("no Humble Choice month on offer")
 
     monkeypatch.setattr(choice_preview, "fetch_choice", boom)
@@ -2355,7 +2338,7 @@ def test_choice_preview_answers_502_for_an_upstream_failure(tmp_path,
     dbp = tmp_path / "t.db"
     _seed(dbp)
 
-    def boom(client=None):
+    def boom(http=None):
         raise requests.ConnectionError("humblebundle.com unreachable")
 
     monkeypatch.setattr(choice_preview, "fetch_choice", boom)
@@ -3155,7 +3138,7 @@ def test_every_sortable_header_is_a_real_button():
     # reordered. A real button is focusable and answers Enter and Space
     # without a key handler of its own (#39).
     cells = _sort_cells()
-    assert len(cells) == 11, cells
+    assert len(cells) == 12, cells
     assert all('<button type="button" class="sort-btn"' in c for c in cells), cells
 
 
@@ -3576,3 +3559,21 @@ def test_browse_rows_have_room_and_alternate():
 def test_the_kind_switch_uses_theme_colours():
     rule = _css_rule(_style(), '.browse-kind[aria-pressed="true"]')
     assert "var(--" in rule and "#" not in rule
+
+
+def test_every_type_the_statistics_name_can_be_filtered_by():
+    from humble_catalog import stats
+    static = Path(stats.__file__).parent / "webapp" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    script = (static / "catalog.js").read_text(encoding="utf-8")
+    assert ("video", "Videos") in stats.TYPES
+    for value, label in stats.TYPES:
+        assert f'<option value="{value}">{label}</option>' in html
+        assert f'"{label}": "{value}"' in script
+
+
+def test_an_item_can_be_set_to_video(tmp_path):
+    dbp = tmp_path / "t.db"
+    _seed(dbp)
+    client = create_app(db_path=str(dbp)).test_client()
+    assert client.post("/api/items/1/type", json={"type": "video"}).status_code == 200

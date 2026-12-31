@@ -324,15 +324,13 @@ def _seed_one_key(tmp_path, monkeypatch):
     """A catalog holding a single unactivated steam key."""
     monkeypatch.chdir(tmp_path)
     conn = db.connect("catalog.db")
-    conn.execute("INSERT INTO bundles (gamekey, name, url, purchased_at) "
-                 "VALUES ('kv789', 'Humble Game Bundle: Key Vault', "
-                 "'https://example.invalid/kv789', '2024-01-02T00:00:00')")
     conn.execute(
         "INSERT INTO external_keys "
-        "(gamekey, machine_name, human_name, key_type, raw) "
-        "VALUES ('kv789', 'cindervale_ex', 'Cinder Vale', 'steam', ?)",
-        (json.dumps({"human_name": "Cinder Vale", "key_type": "steam",
-                     "machine_name": "cindervale_ex"}),))
+        "(entitlement_id, machine_name, bundle_name, human_name, key_type, raw) "
+        "VALUES ('ent-1', 'cindervale_ex', 'Humble Game Bundle: Key Vault', "
+        "'Cinder Vale', 'steam', ?)",
+        (json.dumps({"title": "Cinder Vale", "type": "steam",
+                     "revealed": False}),))
     conn.commit()
     conn.close()
 
@@ -377,7 +375,6 @@ def test_choice_command_prints_the_month(monkeypatch, tmp_path, capsys):
         "baseSubscriptionPrice|money": {"currency": "USD", "amount": 11.99},
         "contentChoiceOptions": {
             "title": "January 2031",
-            "contentChoiceState": {"initial": {"choices_made": []}},
             "contentChoiceData": {
                 "extras": [],
                 "game_data": {
@@ -385,9 +382,8 @@ def test_choice_command_prints_the_month(monkeypatch, tmp_path, capsys):
                         "title": "Lantern & Lockpick",
                         "delivery_methods": ["steam"]}}}},
     }
-    from humble_catalog import choice_preview, humble_api
-    monkeypatch.setattr(humble_api, "ensure_login", lambda *a, **k: object())
-    monkeypatch.setattr(choice_preview, "fetch_choice", lambda client=None: fake)
+    from humble_catalog import choice_preview
+    monkeypatch.setattr(choice_preview, "fetch_choice", lambda http=None: fake)
     monkeypatch.setattr(sys, "argv", ["humble_catalog", "choice"])
     main()
     out = capsys.readouterr().out
@@ -399,12 +395,11 @@ def test_choice_command_reports_a_dead_month_without_a_traceback(
         monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
     db.connect("catalog.db").close()
-    from humble_catalog import choice_preview, humble_api
+    from humble_catalog import choice_preview
 
-    def boom(client=None):
+    def boom(http=None):
         raise ValueError("no Humble Choice month on offer")
 
-    monkeypatch.setattr(humble_api, "ensure_login", lambda *a, **k: object())
     monkeypatch.setattr(choice_preview, "fetch_choice", boom)
     monkeypatch.setattr(sys, "argv", ["humble_catalog", "choice"])
     with pytest.raises(SystemExit):
@@ -427,6 +422,15 @@ def test_extract_no_login_reports_an_expired_session_without_a_traceback(
     with pytest.raises(SystemExit) as exc:
         main()
     assert "login" in str(exc.value)
+
+
+def test_main_extract_help_names_the_library(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["humble_catalog", "--help"])
+    with pytest.raises(SystemExit):
+        main()
+    out = capsys.readouterr().out
+    assert "Fetch your library from HumbleBundle" in out
+    assert "owned bundles" not in out
 
 
 def test_serve_no_handoff_turns_the_terminal_commands_off(monkeypatch):
