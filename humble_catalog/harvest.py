@@ -8,7 +8,7 @@ from humble_catalog.progress import FLUSH_EVERY, HarvestProgress, duration
 from humble_catalog.sources.base import CacheMiss, redact
 from humble_catalog.titles import clean_title
 
-SKIP_TYPES = ("music", "android")
+SKIP_TYPES = ("music", "android", "video")
 
 def build_worklist(conn):
     """Map each source name to the de-duplicated cleaned titles it must fetch.

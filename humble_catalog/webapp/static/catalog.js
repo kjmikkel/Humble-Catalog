@@ -1368,7 +1368,7 @@ const SECTION_FILTERS = {
 // value mapping its control expects. Mirrors stats.py's vocabularies.
 const TYPE_VALUES = {"E-books": "ebook", "Audiobooks": "audiobook",
                      "Comics": "comic", "Music/Soundtracks": "music",
-                     "Android apps": "android"};
+                     "Android apps": "android", "Videos": "video"};
 const ENRICHMENT_VALUES = {"Matched": "matched",
                            "Low confidence": "low_confidence",
                            "Unmatched": "unmatched", "Pending": "pending"};

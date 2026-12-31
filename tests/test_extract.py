@@ -648,3 +648,17 @@ def test_a_download_humble_lists_no_files_for_is_announced_but_not_asked_again(
     again = _fetcher(entries)
     _run(tmp_path, fetch=again)
     assert again.calls[0]["wanted"] == []
+
+
+def test_a_video_stored_as_an_ebook_is_corrected_and_survives_a_rebuild(tmp_path):
+    entry = _unnamed()
+    entry["subTitle"] = BOOKS
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [entry]))
+    assert _items(tmp_path)["tidewright_examplepress"]["type"] == "ebook"
+    _seed_orders(tmp_path, ("k1", BOOKS, [
+        ("tidewright_examplepress", "Tidewright", "video", ["Download"])]))
+    for wipe in (False, True):
+        if wipe:
+            _wipe_items(tmp_path)
+        extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
+        assert _items(tmp_path)["tidewright_examplepress"]["type"] == "video"

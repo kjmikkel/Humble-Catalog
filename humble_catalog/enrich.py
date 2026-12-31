@@ -161,8 +161,8 @@ def run(db_path="catalog.db", sources=None, _conn=None, retry=False):
     for item in items:
         prog.step(item["name"])  # announce BEFORE the (slow) lookups start
         override = bool(item["enrich_override"])
-        if item["type"] in ("music", "android"):
-            # soundtracks/albums/APK games have nothing to gain from book databases
+        if item["type"] in ("music", "android", "video"):
+            # soundtracks/albums/APK games/courses have nothing to gain from book databases
             if override:
                 # an overridden row is never downgraded, only disarmed
                 conn.execute("UPDATE enrichment SET enrich_override=0 "

@@ -326,3 +326,20 @@ def test_files_that_settle_nothing_leave_the_names_to_decide():
 
 def test_a_download_nobody_could_identify_is_counted_apart():
     assert _one({}).left_out == {"unidentified download": 1}
+
+
+def test_a_video_is_kept_only_when_it_came_with_books():
+    # Owner's decision, 2026-12-31: a course sold in a book bundle stays, a
+    # game's making-of episodes do not.
+    item, = _one(_files({"video"}, {"download"}), sub_title=BOOKS).items
+    assert item.type == "video"
+    assert _one(_files({"video"}, {"download"})).left_out == {"download_drm_free": 1}
+
+
+def test_a_game_that_ships_a_video_is_still_a_game():
+    assert _one(_files({"windows", "video"}), sub_title=BOOKS).items == ()
+
+
+def test_a_book_that_ships_a_video_is_still_a_book():
+    item, = _one(_files({"ebook", "video"}, {"pdf"})).items
+    assert item.type == "ebook"

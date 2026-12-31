@@ -3559,3 +3559,21 @@ def test_browse_rows_have_room_and_alternate():
 def test_the_kind_switch_uses_theme_colours():
     rule = _css_rule(_style(), '.browse-kind[aria-pressed="true"]')
     assert "var(--" in rule and "#" not in rule
+
+
+def test_every_type_the_statistics_name_can_be_filtered_by():
+    from humble_catalog import stats
+    static = Path(stats.__file__).parent / "webapp" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    script = (static / "catalog.js").read_text(encoding="utf-8")
+    assert ("video", "Videos") in stats.TYPES
+    for value, label in stats.TYPES:
+        assert f'<option value="{value}">{label}</option>' in html
+        assert f'"{label}": "{value}"' in script
+
+
+def test_an_item_can_be_set_to_video(tmp_path):
+    dbp = tmp_path / "t.db"
+    _seed(dbp)
+    client = create_app(db_path=str(dbp)).test_client()
+    assert client.post("/api/items/1/type", json={"type": "video"}).status_code == 200

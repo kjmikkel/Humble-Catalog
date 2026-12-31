@@ -176,8 +176,8 @@ it, then read it.
   leaves out has no date.
   Humble's list does not say what a download is, so `extract` also opens
   the page of each purchase it has not seen before and reads which files
-  it holds: books, comics, audio and Android apps are kept, games and
-  videos are not. Anything it cannot identify is counted in the output
+  it holds: books, comics, audio, Android apps and the videos that come
+  with book bundles are kept; games and their videos are not. Anything it cannot identify is counted in the output
   and tried again next time.
   (`... -m humble_catalog login` re-opens the login window on its own.)
 - `python -m humble_catalog reparse` - rebuild the catalog

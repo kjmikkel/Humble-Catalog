@@ -346,7 +346,8 @@ def _register_write_routes(app):
     @app.post("/api/items/<int:item_id>/type")
     def set_type(item_id):
         new_type = _json_object().get("type")
-        if new_type not in ("ebook", "audiobook", "comic", "music"):
+        if new_type not in ("ebook", "audiobook", "comic", "music",
+                            "video"):
             return jsonify({"error": "bad type"}), 400
         if not _item_exists(item_id):
             return jsonify({"error": "no such item"}), 404

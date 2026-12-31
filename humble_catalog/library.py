@@ -32,6 +32,9 @@ _PLACEHOLDER_TITLE = "no content"
 UNIDENTIFIED = "unidentified download"   # neither its files nor its names tell
 # The file platforms that make a download an item, as the order API had it.
 ITEM_PLATFORMS = frozenset({"ebook", "audio", "android"})
+# Kept only when its bundle or title says "book" (owner's decision,
+# 2026-12-31): a course sold with books, not a game's making-of episodes.
+VIDEO = frozenset({"video"})
 # Humble files some book bundles' EPUBs under the platform "other"
 # (measured 2026-12-31), so for those the format decides.
 _VAGUE_PLATFORMS = frozenset({"other", ""})
@@ -174,8 +177,9 @@ def item_platforms(files):
     platforms, formats = files or ((), ())
     if ITEM_PLATFORMS & set(platforms):
         return frozenset(platforms)
-    if set(platforms) - _VAGUE_PLATFORMS:
-        return frozenset()
+    named = set(platforms) - _VAGUE_PLATFORMS
+    if named:
+        return VIDEO if named == VIDEO else frozenset()
     if _BOOK_FORMATS & set(formats):
         return frozenset({"ebook"})
     if _AUDIO_FORMATS & set(formats):
@@ -277,7 +281,8 @@ def parse_library(entitlements, known, files=None):
                 unknown = files is not None and found is None
                 left_out[UNIDENTIFIED if unknown else DOWNLOAD] += len(group)
                 continue
-            if platforms is not None and not platforms:
+            if platforms is not None and (
+                    not platforms or platforms == VIDEO and not _hinted(group)):
                 left_out[DOWNLOAD] += len(group)
                 continue
         first = group[0]
