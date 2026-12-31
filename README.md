@@ -174,16 +174,23 @@ it, then read it.
   It also reads your order history for purchase dates, keeping only what
   was bought and when. Humble does not list every order, so an item it
   leaves out has no date.
+  Humble's list does not say what a download is, so `extract` also opens
+  the page of each purchase it has not seen before and reads which files
+  it holds: books, comics, audio and Android apps are kept, games and
+  videos are not. Anything it cannot identify is counted in the output
+  and tried again next time.
   (`... -m humble_catalog login` re-opens the login window on its own.)
 - `python -m humble_catalog reparse` - rebuild the catalog
-  from the local bundle cache without contacting HumbleBundle: re-applies
-  parsing/classification and re-links any covers already on disk. It runs
-  automatically at the start of every `extract`; run it on its own to
-  rebuild after a `reset` or a parser change.
+  from the library as `extract` last fetched it, without contacting
+  HumbleBundle: re-applies parsing/classification and re-links any covers
+  already on disk. Books and keys that Humble no longer lists, but your
+  orders from before its 2026 redesign do, are kept. Run it after a
+  `reset` or a parser change; before the first `extract` it has nothing
+  to read and says so.
 - `python -m humble_catalog reset` - wipe the derived catalog
   for a clean rebuild without re-downloading. The download caches
-  (`raw_orders`, the harvested `source_cache`, and the harvest's failure
-  and run history), your cover files, and your ratings/tags/comments are
+  (the library, old orders, purchase dates and file lists, the harvested
+  `source_cache`, and the harvest's failure and run history), your cover files, and your ratings/tags/comments are
   kept; hand edits, type overrides, and merges are not. It asks you to
   type `RESET` first and refuses to run non-interactively. Afterwards
   rebuild with `reparse`, then `harvest` (a no-op if already cached),
@@ -461,8 +468,8 @@ These work together: `import-games` is what gives `bundle`, `choice` and
   **Bundles** tab runs the same check, and keeps the last five bundles
   you checked as one-click re-checks, stored only in that browser (never
   on the LAN viewer) and removable with **Clear**. **Browse current
-  bundles** lists the book and game bundles live on Humble right now
-  (a **Books | Games** switch shows one kind at a time), with their end
+  bundles** lists the book, game and software bundles live on Humble right now
+  (a **Books | Games | Software** switch shows one kind at a time), with their end
   dates, from Humble's public listing pages (no login).
   Each row's **Check** runs the full report and fills in that row's
   owned/new headline; nothing is fetched for a bundle you don't check.
@@ -474,11 +481,9 @@ These work together: `import-games` is what gives `bundle`, `choice` and
   would be new, and the one price it all costs. Ownership is counted
   wherever it comes from - a game in an imported library, and a game you
   hold as a Humble key from an earlier bundle whether or not you ever
-  claimed it. Unlike `bundle` this **needs your Humble login**, because a
-  signed-out Choice page carries no data at all; it uses the same saved
-  session as `extract` and prompts you through a browser if it has
-  expired. Everything a Choice month offers is a game, so ownership is
-  matched **by title and is approximate** throughout - run `import-games`
+  claimed it. Like `bundle` it reads a public page, so it needs no login.
+  Subscriptions and vouchers that come with a month are listed but not
+  counted; everything else in it is a game, so ownership is matched **by title and is approximate** throughout - run `import-games`
   first or every game reads as new, and check anything you would buy on.
   Titles it cannot decide about are counted as neither owned nor new.
   Read-only: nothing is written to the catalog.

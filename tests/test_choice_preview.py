@@ -1,10 +1,11 @@
 import json
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 
-from humble_catalog import choice_preview, db, humble_api, import_games, titles
+from humble_catalog import choice_preview, db, import_games, titles
+
+from test_bundle_preview import _http, _next_page, _row
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -148,21 +149,6 @@ def test_extras_are_listed_and_never_counted(tmp_path):
     assert report["owned"] + report["possible"] + report["new"] == 6
 
 
-def test_a_month_with_no_choices_made_reads_as_unclaimed(tmp_path):
-    assert _report(tmp_path)["claimed"] is False
-
-
-def test_a_month_with_choices_made_reads_as_claimed(tmp_path):
-    hub = _hub()
-    hub["contentChoiceOptions"]["contentChoiceState"]["initial"][
-        "choices_made"] = ["neondrifter_choice"]
-    conn = _conn(tmp_path)
-    try:
-        assert choice_preview.preview(conn, hub)["claimed"] is True
-    finally:
-        conn.close()
-
-
 def test_a_store_with_an_unmatched_game_and_no_import_is_named(tmp_path):
     # Lantern & Lockpick is delivered on gog, is owned nowhere, and gog
     # has never been imported -- so it was counted as new by DEFAULT, and
@@ -287,66 +273,72 @@ def test_preview_survives_a_hub_that_is_not_the_expected_shape(tmp_path):
 
 # --- Fetching -----------------------------------------------------------
 
-def _client(text, logged_in=True):
-    """A stub HumbleClient whose one page carries `text`."""
-    client = Mock()
-    client.logged_in.return_value = logged_in
-    client.get_page.return_value = text
-    return client
+def _product(product_id, title, methods, kind="humble-choice"):
+    return {"id": product_id, "productType": kind, "title": title,
+            "deliveryMethods": methods, "url": ""}
 
 
-def _page():
-    return (FIXTURES / "choice_page.html").read_text(encoding="utf-8")
+PRODUCTS = [
+    _product("neondrifter_choice", "Neon Drifter", ["steam"]),
+    _product("lanternlockpick_choice", "Lantern & Lockpick", ["gog"]),
+    _product("examplemag_choice", "Example Magazine Subscription", ["external_key"]),
+    _product("elsewhere", "Not A Choice Game", ["steam"], kind="store"),
+]
 
 
-def test_fetch_choice_parses_the_embedded_hub_blob():
-    hub = choice_preview.fetch_choice(_client(_page()))
-    assert hub["contentChoiceOptions"]["title"] == "January 2031"
-    assert hub["baseSubscriptionPrice|money"]["amount"] == 11.99
+def _page(products=PRODUCTS, button="Get January's Games",
+          blurb="Get November 2030 Humble Choice and more when you subscribe "
+                "for just $11.99 per month!"):
+    """The /membership page as redesigned; the blurb's month was a month
+    behind the games when it was measured (2026-12-31)."""
+    return _next_page(
+        _row("a", {"name": "description", "content": blurb}),
+        _row("b", {"label": button, "url": "/membership/checkout"}),
+        _row("c", ["$", "section", None, {
+            "blockType": "choice-media-carousel",
+            "subscriptionProducts": products}]))
 
 
-def test_fetch_choice_returns_the_whole_hub_not_just_the_month():
-    # The price sits at the TOP level, outside contentChoiceOptions.
-    # Returning the narrower dict would put it out of preview's reach.
-    hub = choice_preview.fetch_choice(_client(_page()))
-    assert "baseSubscriptionPrice|money" in hub
-
-
-def test_fetch_choice_refuses_a_stale_session_before_fetching_anything():
-    # A signed-out /membership still answers 200 with a marketing shell,
-    # so a missing blob is ambiguous between "not logged in" and "no offer
-    # this month". logged_in() disambiguates, and the caller needs the
-    # difference: one is fixed by logging in, the other is not.
-    client = _client(_page(), logged_in=False)
-    with pytest.raises(humble_api.NotLoggedIn):
-        choice_preview.fetch_choice(client)
-    client.get_page.assert_not_called()
-
-
-def test_fetch_choice_rejects_a_page_with_no_hub_blob():
-    with pytest.raises(ValueError, match="no Humble Choice data"):
-        choice_preview.fetch_choice(
-            _client("<html><body>Nothing here</body></html>"))
-
-
-def test_fetch_choice_rejects_a_blob_with_no_month_on_offer():
-    with pytest.raises(ValueError, match="no Humble Choice month"):
-        choice_preview.fetch_choice(_client(
-            '<script id="webpack-subscriber-hub-data" '
-            'type="application/json">{"contentChoiceOptions": {}}</script>'))
-
-
-def test_the_fetched_page_feeds_preview_unchanged(tmp_path):
-    # The seam's whole point: what fetch_choice returns is what preview
-    # consumes, with nothing in between to drift.
+def test_the_month_is_read_from_the_public_page(tmp_path):
+    http = _http(_page())
     conn = _conn(tmp_path)
     try:
-        report = choice_preview.preview(
-            conn, choice_preview.fetch_choice(_client(_page())))
+        report = choice_preview.preview(conn, choice_preview.fetch_choice(http))
     finally:
         conn.close()
-    assert report["name"] == "Humble Choice: January 2031"
-    assert (report["total"], report["owned"]) == (1, 1)
+    assert [c.args[1] for c in http.request.call_args_list] == [
+        "https://www.humblebundle.com/membership"]
+    assert (report["name"], report["price"], report["currency"]) == (
+        "Humble Choice: January", 11.99, "USD")
+    assert report["owned_items"] == ["Neon Drifter"]
+    assert report["new_items"] == ["Lantern & Lockpick"]
+    # A subscription is a perk, not a game anyone could own a copy of.
+    assert report["extras"] == ["Example Magazine Subscription"]
+    assert report["total"] == 2
+
+
+def test_a_page_without_a_month_or_price_still_counts_the_games(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        report = choice_preview.preview(conn, choice_preview.fetch_choice(
+            _http(_page(button="Join now", blurb="Play more games"))))
+    finally:
+        conn.close()
+    assert (report["name"], report["price"], report["total"]) == (
+        "Humble Choice", None, 2)
+    text = choice_preview.format_report(report)
+    assert text.startswith("Humble Choice   price not shown   2 games")
+
+
+def test_a_page_with_no_choice_block_says_the_page_changed():
+    with pytest.raises(ValueError, match="no Humble Choice data"):
+        choice_preview.fetch_choice(_http(_next_page(_row("a", {"x": 1}))))
+
+
+@pytest.mark.parametrize("products", [[], ["nope", {"title": "No type"}]])
+def test_a_choice_block_offering_nothing_says_so(products):
+    with pytest.raises(ValueError, match="no Humble Choice games"):
+        choice_preview.fetch_choice(_http(_page(products)))
 
 
 def test_a_possible_carries_its_word(tmp_path):

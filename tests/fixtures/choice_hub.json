@@ -3,7 +3,6 @@
   "contentChoiceOptions": {
     "gamekey": "choicejan2031",
     "title": "January 2031",
-    "contentChoiceState": {"initial": {"choices_made": []}},
     "contentChoiceData": {
       "display_order": [
         "widgetquest2_choice", "neondrifter_choice", "cindervale_choice",

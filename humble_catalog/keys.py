@@ -157,8 +157,11 @@ def _key_fields(conn, raw):
     if _legacy(conn):
         return (raw.get("expiry_date"), bool(raw.get("redeemed_key_val")),
                 raw.get("key_type_human_name"))
+    # A key only the old orders still know (old_orders.delisted): shown,
+    # because it was paid for, but it may no longer be on Humble at all.
+    label = f"{raw.get('type')} (no longer listed)" if raw.get("delisted") else None
     return (raw.get("redemptionExpiryDate") or raw.get("unavailableAfter"),
-            raw.get("revealed") is True, None)
+            raw.get("revealed") is True, label)
 
 
 def hide(conn, key_id, now):

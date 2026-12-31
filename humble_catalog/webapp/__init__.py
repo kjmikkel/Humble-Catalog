@@ -677,24 +677,14 @@ def _register_write_routes(app):
     @app.post("/api/choice-preview")
     def choice_preview_route():
         # Reads no field: Choice is always "this month". POST rather than
-        # GET because this is a credentialed network action whose response
-        # is a fact about what the owner holds -- neither belongs in a
-        # query string that reaches access logs and browser history.
+        # GET because the response is a fact about what the owner holds.
         #
         # It still requires an object, and checks before fetching: a
-        # malformed request must not start a browser or a network call.
+        # malformed request must not start a network call.
         if _json_object_or_none() is None:
             return jsonify({"error": "JSON object required"}), 400
         try:
             hub = choice_preview.fetch_choice()
-        except humble_api.NotLoggedIn:
-            # 409, never 401: nothing about this request's authorization is
-            # wrong, and the fix is a command run in a terminal. The server
-            # must not attempt the login itself -- manual_login blocks on a
-            # browser window it cannot see.
-            return jsonify({"error": "Humble session expired -- run "
-                                     "`python -m humble_catalog login`, "
-                                     "then try again."}), 409
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         except requests.RequestException as exc:

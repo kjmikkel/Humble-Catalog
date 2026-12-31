@@ -1394,12 +1394,13 @@ def _listing():
         title="Book Bundles")
 
 
-def test_live_bundles_lists_the_books_and_games_on_the_listing():
+def test_live_bundles_lists_every_kind_on_the_listing():
     live = bundle_preview.live_bundles(http=_http(_listing()))
     assert [(b["kind"], b["name"]) for b in live] == [
         ("books", "Humble Book Bundle: Lantern & Lockpick"),
         ("books", "Humble Book Bundle: The World of Examplia"),
         ("games", "Widget Quest Collection"),
+        ("software", "Sample Voice Pack"),
     ]
 
 
@@ -1411,18 +1412,25 @@ def test_live_bundles_carry_an_absolute_humble_url_and_end_date():
 
 def test_live_bundles_never_link_anywhere_but_a_humble_bundle_page():
     urls = [b["url"] for b in bundle_preview.live_bundles(http=_http(_listing()))]
-    assert all(u.startswith("https://www.humblebundle.com/books/")
-               or u.startswith("https://www.humblebundle.com/games/") for u in urls)
-    assert not any(".." in u or "example.test" in u or "software" in u
-                   for u in urls)
+    assert all(u.startswith(tuple(f"https://www.humblebundle.com/{kind}/" for kind in
+                                  ("books", "games", "software"))) for u in urls)
+    assert not any(".." in u or "example.test" in u for u in urls)
 
 
-def test_live_bundles_fetch_only_the_two_listing_pages():
+def test_live_bundles_fetch_only_the_listing_pages():
     http = _http(_listing())
     bundle_preview.live_bundles(http=http)
     asked = [c.args[1] for c in http.request.call_args_list]
     assert asked == ["https://www.humblebundle.com/books",
-                     "https://www.humblebundle.com/games"]
+                     "https://www.humblebundle.com/games",
+                     "https://www.humblebundle.com/software"]
+
+
+def test_live_bundles_list_software_bundles_too():
+    page = _next_page(_row("a", {"products": [
+        _product("/software/example-tools", "Example Tools")]}))
+    assert [(b["kind"], b["name"]) for b in bundle_preview.live_bundles(
+        http=_http(page))] == [("software", "Example Tools")]
 
 
 def test_a_listing_without_its_data_block_says_so():
@@ -1443,3 +1451,36 @@ def test_a_listing_whose_products_are_not_the_expected_shape_lists_nothing():
     page = _next_page(_row("a", {"products": [
         {"productKey": "k", "url": ["/books/x"], "title": 7}]}))
     assert bundle_preview.live_bundles(http=_http(page)) == []
+
+
+@pytest.mark.parametrize("method", ["other_key", "other-key", "external_key"])
+def test_a_key_for_no_store_is_not_named_as_an_unimported_store(tmp_path, method):
+    # Found 2026-12-31: five live bundles told the owner to import a store
+    # called "other_key".
+    bundle = _keyed_bundle()
+    bundle["tier_item_data"]["quartzmeridian_examplegames"] = {
+        "human_name": "Quartz Meridian", "item_content_type": "game",
+        "platforms_and_oses": {"game": {method: []}}}
+    bundle["tier_display_data"]["initial"]["tier_item_machine_names"].append(
+        "quartzmeridian_examplegames")
+    conn = _keyed_conn(tmp_path)
+    try:
+        report = bundle_preview.preview(conn, bundle)
+    finally:
+        conn.close()
+    assert "Quartz Meridian" in str(report)
+    assert report["unimported_stores"] == []
+
+
+@pytest.mark.parametrize("stores, advised", [
+    (["drivethrurpg"], False), (["drivethrurpg", "gog"], True)])
+def test_importing_is_advised_only_for_a_store_that_can_be(tmp_path, stores, advised):
+    conn = _keyed_conn(tmp_path)
+    try:
+        report = bundle_preview.preview(conn, _keyed_bundle())
+    finally:
+        conn.close()
+    text = bundle_preview.format_report({**report, "game_matching": True,
+                                         "unimported_stores": stores})
+    assert "delivers on 'drivethrurpg'" in text
+    assert ("import-games" in text) is advised

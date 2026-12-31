@@ -287,3 +287,42 @@ def test_a_title_that_only_contains_the_placeholders_words_is_kept():
 def test_a_key_with_the_placeholders_title_is_kept():
     parsed = _parse([{**_keyed(), "title": "No Content"}])
     assert len(parsed.keys) == 1
+
+
+def _files(platforms, formats=()):
+    return {"plain_examplepress": (frozenset(platforms), frozenset(formats))}
+
+
+def _one(files, sub_title="Bundle One", known=()):
+    return library.parse_library(
+        [_download("plain_examplepress", "A Plain Title", sub_title=sub_title)],
+        frozenset(known), files=files)
+
+
+@pytest.mark.parametrize("platforms, formats, kind", [
+    ({"ebook"}, {"pdf"}, "ebook"),
+    # Measured 2026-12-31: two whole book bundles list their EPUBs under
+    # the platform "other".
+    ({"other"}, {"epub"}, "ebook"),
+    ({"ebook"}, {"cbz", "pdf"}, "comic"),
+    ({"audio"}, {"mp3"}, "music"),
+    ({"other"}, {"mp3"}, "music"),
+    ({"android", "windows"}, {"apk"}, "android")])
+def test_a_downloads_files_say_what_it_is_when_its_names_do_not(platforms, formats, kind):
+    item, = _one(_files(platforms, formats)).items
+    assert (item.type, item.formats) == (kind, ",".join(sorted(formats)))
+
+
+def test_a_download_whose_files_are_a_games_is_left_out_despite_its_bundle():
+    parsed = _one(_files({"windows", "mac"}, {"zip"}), sub_title=BOOKS)
+    assert parsed.items == ()
+    assert parsed.left_out == {"download_drm_free": 1}
+
+
+def test_files_that_settle_nothing_leave_the_names_to_decide():
+    assert _one(_files({"other"}, {"zip"}), sub_title=BOOKS).items
+    assert _one(_files({"other"}, {"zip"})).left_out == {"download_drm_free": 1}
+
+
+def test_a_download_nobody_could_identify_is_counted_apart():
+    assert _one({}).left_out == {"unidentified download": 1}

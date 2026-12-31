@@ -149,7 +149,8 @@ function showReport(selector) {
 // 40vh scroll box, every game bundle sat below its bottom edge and the
 // list read as books-only; a switch names both kinds, with their counts,
 // and shows one at a time. Kept across redraws -- a Check redraws.
-const BROWSE_KINDS = [["books", "Books", "book"], ["games", "Games", "game"]];
+const BROWSE_KINDS = [["books", "Books", "book"], ["games", "Games", "game"],
+                      ["software", "Software", "software"]];
 let browseKind = "books";
 
 function selectBrowseKind(kind) {
@@ -578,10 +579,6 @@ renderRecentBundles();
 // One button, no URL: Choice is always "this month". The counting lives
 // only in choice_preview.py, so every number arrives with the data and
 // there is nothing here to drift from the CLI.
-//
-// Unlike the bundle panel this needs the owner's Humble login, which the
-// server will NOT perform: a stale session comes back as 409 with the
-// command to run, and the message is shown as-is.
 
 let choicePreview = null, choicePreviewError = null;
 let choicePreviewOpen = true;
@@ -618,7 +615,8 @@ function renderChoicePreview() {
   // The three counts on one row, so the comparison the panel exists for
   // never scrolls. Detail lists follow.
   const counts = `<table class="bundle-tiers"><tbody><tr>
-    <td class="bundle-price">${esc(money(c.price, c.currency))}</td>
+    <td class="bundle-price">${esc(c.price == null
+      ? "price not shown" : money(c.price, c.currency))}</td>
     <td>${c.total} ${c.total === 1 ? "game" : "games"}</td>
     <td>owned <b>${c.owned}</b></td>
     <td>possible <b>${c.possible}</b></td>
@@ -657,7 +655,6 @@ function renderChoicePreview() {
   panel.innerHTML = `${REPORT_BACK}<details${choicePreviewOpen ? " open" : ""}>
     <summary>${esc(c.name)}</summary>
     ${counts}
-    ${c.claimed ? "<p>You have already made your picks for this month.</p>" : ""}
     ${list("bundle-adds", `new (${c.new})`, plain(c.new_items || []))}
     ${list("bundle-adds", `owned (${c.owned})`, plain(c.owned_items || []))}
     ${keyed}${possible}

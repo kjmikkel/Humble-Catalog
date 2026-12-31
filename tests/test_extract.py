@@ -77,14 +77,16 @@ def _keyed(keys=None, content_id="widgetquest_steam"):
 LIBRARY = [_download("saltandsextant_examplepress", "Salt and Sextant"), _keyed()]
 
 
-def _fetcher(entries=LIBRARY, total=None, lines=None, error=None):
+def _fetcher(entries=LIBRARY, total=None, lines=None, error=None, files=None,
+             files_error=None):
     calls = []
 
     def fetch(**kw):
-        calls.append(kw)
+        calls.append({**kw, "wanted": kw["wanted"](entries)})
         return LibraryFetch(entitlements=[json.loads(json.dumps(e)) for e in entries],
                             total_docs=len(entries) if total is None else total,
-                            purchases=lines, purchases_error=error)
+                            purchases=lines, purchases_error=error,
+                            files=files or {}, files_error=files_error)
     fetch.calls = calls
     return fetch
 
@@ -179,7 +181,7 @@ def test_the_summary_counts_left_out_entries_by_type_without_names(tmp_path, cap
         _keyed(keys=[], content_id="amberhollow_steam")]
     _run(tmp_path, fetch=_fetcher(entries))
     out = capsys.readouterr().out
-    assert "Left out: download_drm_free 1, steam 1." in out
+    assert "Left out: steam 1, unidentified download 1." in out
     assert "Hollow Crypt" not in out and "Samples" not in out
 
 
@@ -432,7 +434,7 @@ def test_extract_passes_the_orders_it_already_knows(tmp_path):
     _run(tmp_path, fetch=_fetcher(lines=[LINE]))
     fetch = _fetcher(lines=[])
     _run(tmp_path, fetch=fetch)
-    assert fetch.calls == [{"known_orders": frozenset({"o1"})}]
+    assert fetch.calls == [{"known_orders": frozenset({"o1"}), "wanted": []}]
 
 
 def test_the_retry_after_a_login_passes_the_known_orders_too(tmp_path, monkeypatch):
@@ -441,12 +443,12 @@ def test_the_retry_after_a_login_passes_the_known_orders_too(tmp_path, monkeypat
     good = _fetcher(lines=[])
 
     def fetch(**kw):
-        seen.append(kw)
+        seen.append(kw["known_orders"])
         if len(seen) == 1:
             raise NotLoggedIn("expired")
         return good(**kw)
     _run(tmp_path, fetch=fetch)
-    assert seen == [{"known_orders": frozenset()}] * 2
+    assert seen == [frozenset()] * 2
 
 
 def test_a_failed_order_history_does_not_fail_the_harvest(tmp_path, capsys):
@@ -477,3 +479,172 @@ def test_a_key_gone_from_the_library_stays_gone_after_a_reparse(tmp_path):
     extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
     assert _count(tmp_path, "external_keys") == 1
     assert _count(tmp_path, "items") == 1
+
+
+PRODUCT = "0a1b2c3d-0000-4000-8000-000000000001"
+
+
+def _unnamed(content_id="tidewright_examplepress", title="Tidewright"):
+    """A download whose names never say it is a book."""
+    entry = _download(content_id, title, sub_title="Bundle One")
+    entry["productEntitlementId"] = PRODUCT
+    entry["entitlements"]["downloads"] = [{"id": f"dl-{content_id}"}]
+    return entry
+
+
+def _items(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    try:
+        return {r["machine_name"]: dict(r) for r in conn.execute(
+            "SELECT i.*, d.formats, (SELECT group_concat(bundle_name) FROM "
+            "item_bundles WHERE item_id = i.id) AS bundles "
+            "FROM items i JOIN downloads d ON d.item_id = i.id")}
+    finally:
+        conn.close()
+
+
+EPUB = {"dl-tidewright_examplepress": (("other",), ("epub",))}
+
+
+def test_a_book_known_only_by_its_files_is_kept_and_asked_about_once(tmp_path):
+    entries = LIBRARY + [_unnamed()]
+    first, second = _fetcher(entries, files=EPUB), _fetcher(entries)
+    _run(tmp_path, fetch=first)
+    item = _items(tmp_path)["tidewright_examplepress"]
+    assert (item["type"], item["formats"]) == ("ebook", "epub")
+    _run(tmp_path, fetch=second)
+    assert first.calls[0]["wanted"] == [PRODUCT]
+    assert second.calls[0]["wanted"] == []
+    _wipe_items(tmp_path)
+    extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
+    assert "tidewright_examplepress" in _items(tmp_path)
+
+
+def test_downloads_nobody_could_identify_are_announced(tmp_path, capsys):
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [_unnamed()],
+                                  files_error="purchase page 1 -> 500"))
+    out = capsys.readouterr().out
+    assert "1 download could not be identified and was left out" in out
+    assert "purchase page 1 -> 500" in out
+    assert "Tidewright" not in out
+
+
+def test_files_read_later_complete_an_item_already_stored(tmp_path):
+    entry = _unnamed("tidewright_examplepress", "Tidewright")
+    entry["subTitle"] = BOOKS
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [entry]))
+    assert _items(tmp_path)["tidewright_examplepress"]["formats"] == ""
+    files = {"dl-tidewright_examplepress": (("ebook",), ("cbz", "pdf"))}
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [entry], files=files))
+    item = _items(tmp_path)["tidewright_examplepress"]
+    assert (item["type"], item["formats"]) == ("comic", "cbz,pdf")
+
+
+def test_a_type_set_by_hand_survives_the_files(tmp_path):
+    entry = _unnamed()
+    entry["subTitle"] = BOOKS
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [entry]))
+    conn = db.connect(tmp_path / "t.db")
+    conn.execute("UPDATE items SET type='audiobook', type_overridden=1")
+    conn.commit()
+    conn.close()
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [entry], files=EPUB))
+    assert _items(tmp_path)["tidewright_examplepress"]["type"] == "audiobook"
+
+
+def _old_order(conn, gamekey, bundle, subs=(), keys=()):
+    conn.execute("INSERT INTO raw_orders VALUES (?, '2026-01-01', ?)", (
+        gamekey, json.dumps({
+            "gamekey": gamekey, "product": {"human_name": bundle},
+            "subproducts": [{"machine_name": name, "human_name": title, "downloads": [
+                {"platform": platform, "download_struct": [{"name": f} for f in formats]}]}
+                for name, title, platform, formats in subs],
+            "tpkd_dict": {"all_tpks": list(keys)}})))
+
+
+def _tpk(machine_name, title, **extra):
+    return {"machine_name": machine_name, "human_name": title, "key_type": "steam",
+            "expiry_date": "2027-06-01T17:00:00", **extra}
+
+
+def _seed_orders(tmp_path, *orders):
+    conn = db.connect(tmp_path / "t.db")
+    for order in orders:
+        _old_order(conn, *order)
+    conn.commit()
+    conn.close()
+
+
+def test_a_rebuild_keeps_what_humble_no_longer_lists(tmp_path):
+    # Found 2026-12-31: a reset and a reparse lost every item that only
+    # the old orders still know.
+    _seed_orders(tmp_path, ("k1", "Bundle One", [
+        ("tidewright_ost", "Tidewright OST", "audio", ["MP3"]),
+        ("hollowcrypt_examplegames", "The Hollow Crypt", "windows", ["ZIP"])]))
+    _run(tmp_path)
+    item = _items(tmp_path)["tidewright_ost"]
+    assert (item["name"], item["type"], item["formats"], item["bundles"]) == (
+        "Tidewright OST", "music", "mp3", "Bundle One")
+    assert "hollowcrypt_examplegames" not in _items(tmp_path)
+
+
+def test_a_rebuild_does_not_bring_back_a_download_given_away(tmp_path):
+    _seed_orders(tmp_path, ("k1", "Bundle One", [
+        ("tidewright_examplepress", "Tidewright", "ebook", ["PDF"])]))
+    given = _unnamed()
+    given["entitlements"]["downloads"][0]["giftStatus"] = "gifted"
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [given]))
+    assert "tidewright_examplepress" not in _items(tmp_path)
+
+
+def test_a_comic_bundle_wins_whichever_order_comes_first(tmp_path):
+    # Each order is classified on its own, as the old harvest did: judged
+    # by the first bundle's name alone, a comic came back as an ebook.
+    book = ("shadowhound_examplepress", "Shadow Hound", "ebook", ["PDF"])
+    _seed_orders(tmp_path, ("k1", "Bundle One", [book]),
+                 ("k2", "Humble Comics Bundle: Shadow Hound", [book]))
+    _run(tmp_path, fetch=_fetcher(LIBRARY + [
+        _download("shadowhound_examplepress", "Shadow Hound (Reissue)",
+                  sub_title="Bundle One")]))
+    item = _items(tmp_path)["shadowhound_examplepress"]
+    assert (item["type"], item["name"]) == ("comic", "Shadow Hound")
+    assert sorted(item["bundles"].split(",")) == [
+        "Bundle One", "Humble Comics Bundle: Shadow Hound"]
+
+
+def test_a_key_humble_no_longer_lists_is_kept_and_says_so(tmp_path):
+    from humble_catalog import keys
+    _seed_orders(tmp_path, ("k1", "Bundle One", [], [
+        _tpk("neondrifter_steam", "Neon Drifter", redeemed_key_val=KEY_TEXT),
+        _tpk("cindervale_steam", "Cinder Vale", is_gift=True),
+        # Still in the library, once by its name and once by its title.
+        _tpk("widgetquest_steam", "Widget Quest"),
+        _tpk("widgetquest_row_steam", "Widget Quest")]))
+    _run(tmp_path)
+    _run(tmp_path)
+    conn = db.connect(tmp_path / "t.db")
+    rows = {r["product"]: r for r in keys.report(conn)["rows"]}
+    stored = [tuple(r) for r in conn.execute("SELECT * FROM external_keys")]
+    conn.close()
+    assert set(rows) == {"Neon Drifter", "Widget Quest"} and len(stored) == 2
+    old = rows["Neon Drifter"]
+    assert old["key_type_label"] == "steam (no longer listed)"
+    assert old["revealed"] is True
+    assert old["expires"].startswith("2027-06-01")
+    assert KEY_TEXT not in repr(stored)
+
+
+def test_reparse_with_nothing_cached_says_so(tmp_path, capsys):
+    extract.reparse(db_path=tmp_path / "t.db", covers_dir=tmp_path / "covers")
+    assert "run extract first" in capsys.readouterr().out
+
+
+def test_a_download_humble_lists_no_files_for_is_announced_but_not_asked_again(
+        tmp_path, capsys):
+    entries = LIBRARY + [_unnamed()]
+    _run(tmp_path, fetch=_fetcher(entries, files={
+        "dl-tidewright_examplepress": ((), ())}))
+    assert "1 download could not be identified" in capsys.readouterr().out
+    again = _fetcher(entries)
+    _run(tmp_path, fetch=again)
+    assert again.calls[0]["wanted"] == []

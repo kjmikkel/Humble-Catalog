@@ -78,6 +78,9 @@ def machine_name(key):
 # Delivery methods that are not a storefront: a book or other file the
 # owner downloads from Humble itself.
 _NOT_A_STORE = frozenset({"download"})
+# Keys redeemed somewhere that is no store account at all, so no import
+# can ever account for them. Humble has spelled the first both ways.
+NO_ACCOUNT = frozenset({"other_key", "other-key", "external_key", "external-key"})
 
 
 def _as_bundle_data(page):
@@ -185,10 +188,10 @@ def fetch_bundle(url, http=None):
 # them all. The owned/new headline is NOT fetched here: it needs each
 # bundle's own page, so the viewer asks for it one bundle at a time, when
 # the owner clicks Check.
-LISTING_KINDS = ("books", "games")
+LISTING_KINDS = ("books", "games", "software")
 # A bundle page's path, and nothing else: no scheme, no host, no "..".
 # Anything that fails this is dropped rather than made into a link.
-_BUNDLE_PATH = re.compile(r"^/(books|games)/[a-z0-9][a-z0-9-]*$")
+_BUNDLE_PATH = re.compile(r"^/(books|games|software)/[a-z0-9][a-z0-9-]*$")
 
 
 def live_bundles(http=None, kinds=LISTING_KINDS):
@@ -197,7 +200,7 @@ def live_bundles(http=None, kinds=LISTING_KINDS):
     One logged-out GET per listing page, through the same guarded fetch
     as fetch_bundle, and no cookies: the list is public. The payload is
     third-party content, so every field is read through `shapes` and a
-    product whose URL is not a plain /books/ or /games/ path is dropped --
+    product whose URL is not a plain path to one of `kinds` is dropped --
     the viewer turns these into links and checks. Deduplicated on the
     URL (a "popular" section repeats products), sorted by kind, then the
     soonest to end.
@@ -507,7 +510,8 @@ def preview(conn, bundle, url=None):
         # began answering for stores that have no importer at all: warning
         # about a store whose every item is already owned is noise, and the
         # kind that teaches an owner to skip the warning that matters.
-        "unimported_stores": sorted(unmatched_stores - set(libraries)),
+        "unimported_stores": sorted(
+            unmatched_stores - set(libraries) - NO_ACCOUNT),
         # Collected by the tier walk above, which is the only thing that
         # knows what this bundle actually sells. Games are absent because
         # they took the other branch, owned items because they never
@@ -670,7 +674,7 @@ def format_report(report, encoding="utf-8"):
             lines.append(f"  WARNING: this bundle delivers on '{store}', which "
                          f"has never been imported -- its unmatched items are "
                          f"counted as new by default.")
-        if report.get("unimported_stores"):
+        if import_games.IMPORTABLE & set(report.get("unimported_stores") or ()):
             lines.append("  Run `python -m humble_catalog import-games` first.")
     # Degraded at the CLI boundary only: the web route keeps the symbol,
     # and the item names are arbitrary data that may hold anything.

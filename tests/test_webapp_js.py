@@ -1938,7 +1938,7 @@ _CHOICE_REPORT = {
     "keyed_items": [{"offered": "Cinder Vale", "owned_title": "Cinder Vale",
                      "score": 1.0, "key_type": "steam",
                      "bundle": "Humble Game Bundle: Key Vault"}],
-    "extras": ["Sample Ambience Pack"], "claimed": False,
+    "extras": ["Sample Ambience Pack"],
     "libraries": {"steam": {"count": 3, "imported_at": "2026-08-01T10:00:00",
                             "source": "test", "source_timestamp": None}},
     "unimported_stores": ["gog"],
@@ -1993,16 +1993,21 @@ def test_choice_panel_omits_empty_sections():
     assert "never been imported" not in html
 
 
-def test_choice_panel_shows_the_error_from_a_stale_session():
+def test_choice_panel_shows_the_error_when_humble_changed_the_page():
     html = eval_js(
         """(async () => {
              app.setFetch(() => Promise.resolve(
                {ok: false, json: () => Promise.resolve(
-                 {error: "Humble session expired -- run login, then try again."})}));
+                 {error: "no Humble Choice data on that page"})}));
              await app.previewChoice();
              return dom.writes["#choice-panel"];
            })()""")
-    assert "session expired" in html
+    assert "no Humble Choice data" in html
+
+
+def test_choice_panel_says_so_when_the_page_showed_no_price():
+    html = _render_choice(dict(_CHOICE_REPORT, price=None))
+    assert "price not shown" in html
 
 
 def test_render_choice_preview_before_any_fetch_draws_nothing():
@@ -4647,10 +4652,11 @@ def _kinds(html):
     return html[start:html.index("</div>", start)]
 
 
-def test_the_switch_names_both_kinds_with_their_counts():
+def test_the_switch_names_every_kind_with_its_count():
     kinds = _kinds(_browse(_LIVE)["html"])
     assert re.search(r'data-kind="books"[^>]*aria-pressed="true"[^>]*>Books \(1\)<', kinds)
     assert re.search(r'data-kind="games"[^>]*aria-pressed="false"[^>]*>Games \(1\)<', kinds)
+    assert re.search(r'data-kind="software"[^>]*aria-pressed="false"[^>]*>Software \(0\)<', kinds)
 
 
 def test_books_are_shown_first_and_alone():

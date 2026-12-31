@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS enrichment (
   enrich_override INTEGER NOT NULL DEFAULT 0);
 /* The old order API's responses. Nothing has written it since schema 14.
    It is read for what the library no longer says: which items were books
-   (extract._order_details) and, once, when bundles were bought (schema
+   (old_orders.py) and, once, when bundles were bought (schema
    15). Never dropped automatically. */
 CREATE TABLE IF NOT EXISTS raw_orders (
   gamekey TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, json TEXT NOT NULL);
@@ -65,6 +65,10 @@ CREATE TABLE IF NOT EXISTS raw_orders (
    preserved layer `reparse` rebuilds from. */
 CREATE TABLE IF NOT EXISTS raw_library (
   entitlement_id TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, json TEXT NOT NULL);
+/* What a download's files are, read once from its purchase page: the
+   library list does not say. Keyed by the download entitlement's id. */
+CREATE TABLE IF NOT EXISTS library_files (
+  download_id TEXT PRIMARY KEY, platforms TEXT NOT NULL, formats TEXT NOT NULL);
 /* When a name was bought: one row per order and folded name
    (purchases.name_key), a bundle's or a single item's. The id tells an
    order already read from a new one; "legacy:<gamekey>" came from

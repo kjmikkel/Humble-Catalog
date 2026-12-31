@@ -88,7 +88,7 @@ class FakePage:
     """What fetch_library uses of a Playwright page, and nothing else."""
 
     def __init__(self, answers, final_url=LIB, requests=None, later_url=None,
-                 order_answers=None):
+                 order_answers=None, file_answers=()):
         self.url = "about:blank"
         self.final_url = final_url
         self.later_url = later_url      # where the app's own redirect lands
@@ -104,6 +104,8 @@ class FakePage:
         self.order_answers = ([_orders_answer(["o1"])] if order_answers is None
                               else list(order_answers))
         self.order_pages = []
+        self.file_answers = list(file_answers)
+        self.file_pages = []
 
     def on(self, event, handler):
         assert event == "request"
@@ -125,6 +127,12 @@ class FakePage:
         if script == humble_api._ORDERS_JS:
             self.order_pages.append(arg)
             answer = self.order_answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        if script == humble_api._FILES_JS:
+            self.file_pages.append(arg)
+            answer = self.file_answers.pop(0)
             if isinstance(answer, Exception):
                 raise answer
             return answer
@@ -383,40 +391,6 @@ def test_the_library_is_fetched_in_a_visible_window(monkeypatch):
                         lambda *a: LibraryFetch(entitlements=[], total_docs=0))
     humble_api.fetch_library("profile", delay=0)
     assert launches[0]["headless"] is False
-
-
-def _page_resp(text, status=200):
-    r = Mock()
-    r.status_code = status
-    r.text = text
-    return r
-
-
-def test_get_page_returns_the_html_body():
-    http = Mock()
-    http.get.return_value = _page_resp("<html><body>hi</body></html>")
-    client = HumbleClient({}, delay=0, http=http)
-    assert client.get_page("/membership/home") == "<html><body>hi</body></html>"
-
-
-def test_get_page_raises_not_logged_in_on_a_non_200():
-    # A redirect to the login page arrives as a non-200 here; treating it
-    # as a page would hand the parser a login form and report "no Choice".
-    http = Mock()
-    http.get.return_value = _page_resp("", status=302)
-    client = HumbleClient({}, delay=0, http=http)
-    with pytest.raises(NotLoggedIn):
-        client.get_page("/membership/home")
-
-
-def test_get_page_shares_the_rate_limit_with_the_json_path():
-    # Politeness toward Humble is a property of the client, not something
-    # each caller remembers.
-    http = Mock()
-    http.get.return_value = _page_resp("<html></html>")
-    client = HumbleClient({}, delay=0, http=http)
-    client.get_page("/membership/home")
-    assert client._last is not None
 
 
 def test_ensure_login_refuses_to_open_a_browser_when_not_allowed(monkeypatch):
@@ -694,3 +668,57 @@ def test_a_history_where_no_order_can_be_read_is_an_error(change):
     _, got = _with_orders(*answers)
     assert got.purchases is None
     assert "no completed order" in got.purchases_error
+
+
+PRODUCT = "0a1b2c3d-0000-4000-8000-0000000000{:02d}"
+
+
+def _files_answer(*ids, status=200):
+    downloads = [{"id": i, "title": "Example", "redeemable": True, "downloads": [
+        {"platform": "other", "downloadStruct": [{"name": "EPUB"}, {"name": None}]}]}
+        for i in ids]
+    return {"status": status, "url": LIB + "/x",
+            "text": "0:" + json.dumps({"keys": [], "downloads": downloads}) + "\n"}
+
+
+def _with_files(products, *answers):
+    page = FakePage([_answer([1, 2, 3], total_pages=1)], file_answers=answers)
+    return page, _fetch(page, wanted=lambda entitlements: products)
+
+
+def test_the_files_of_wanted_purchases_are_read():
+    one, two = PRODUCT.format(1), PRODUCT.format(2)
+    page, got = _with_files([one, two], _files_answer("d1", "d2"), _files_answer("d3"))
+    assert page.file_pages == [one, two]
+    assert got.files == {i: (("other",), ("epub",)) for i in ("d1", "d2", "d3")}
+    assert got.files_error is None
+    assert got.purchases is not None
+
+
+@pytest.mark.parametrize("bad", [
+    _files_answer(status=500), _files_answer(), RuntimeError("secret")])
+def test_a_failed_purchase_page_keeps_what_was_read_before_it(bad):
+    _, got = _with_files([PRODUCT.format(1), PRODUCT.format(2)],
+                         _files_answer("d1"), bad)
+    assert set(got.files) == {"d1"}
+    assert got.files_error and "secret" not in got.files_error
+    assert len(got.entitlements) == 3 and got.purchases is not None
+
+
+def test_a_purchase_id_that_is_not_an_id_is_never_asked_for():
+    page, got = _with_files(["../account"])
+    assert page.file_pages == []
+    assert got.files == {}
+
+
+def test_a_purchase_listing_no_files_is_read_and_does_not_stop_the_rest():
+    # Found 2026-12-31 on the real library: some downloads come with a
+    # null file list, and one such page ended the reading of 65 more.
+    empty = _files_answer("d1")
+    entry = json.loads(empty["text"][2:])
+    entry["downloads"][0]["downloads"] = None
+    empty["text"] = "0:" + json.dumps(entry) + "\n"
+    _, got = _with_files([PRODUCT.format(1), PRODUCT.format(2)],
+                         empty, _files_answer("d2"))
+    assert got.files == {"d1": ((), ()), "d2": (("other",), ("epub",))}
+    assert got.files_error is None

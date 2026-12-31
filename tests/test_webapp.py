@@ -2280,7 +2280,6 @@ _CHOICE_HUB = {
     "baseSubscriptionPrice|money": {"currency": "EUR", "amount": 11.99},
     "contentChoiceOptions": {
         "title": "January 2031",
-        "contentChoiceState": {"initial": {"choices_made": []}},
         "contentChoiceData": {"extras": [], "game_data": {
             "lanternlockpick_choice": {"title": "Lantern & Lockpick",
                                        "delivery_methods": ["steam"]}}}},
@@ -2292,7 +2291,7 @@ def test_choice_preview_returns_the_report(tmp_path, monkeypatch):
     dbp = tmp_path / "t.db"
     _seed(dbp)
     monkeypatch.setattr(choice_preview, "fetch_choice",
-                        lambda client=None: _CHOICE_HUB)
+                        lambda http=None: _CHOICE_HUB)
     client = create_app(db_path=str(dbp)).test_client()
     resp = client.post("/api/choice-preview", json={})
     assert resp.status_code == 200
@@ -2301,9 +2300,8 @@ def test_choice_preview_returns_the_report(tmp_path, monkeypatch):
 
 def test_choice_preview_refuses_a_bad_body_before_fetching(tmp_path,
                                                           monkeypatch):
-    # Issue #20: a malformed request reached fetch_choice, which builds a
-    # client from saved cookies -- a Playwright launch -- and answered 500
-    # wherever no browser is installed. The refusal has to come first.
+    # Issue #20: a malformed request reached fetch_choice, which at
+    # the time launched a browser, and answered 500 where there was none. The refusal has to come first.
     from humble_catalog import choice_preview
     calls = []
     monkeypatch.setattr(choice_preview, "fetch_choice",
@@ -2320,33 +2318,13 @@ def test_choice_preview_refuses_a_bad_body_before_fetching(tmp_path,
     assert calls == []
 
 
-def test_choice_preview_answers_409_for_a_stale_session(tmp_path, monkeypatch):
-    # 409, not 401: nothing about the viewer's own authorization is wrong,
-    # and the fix is a command the owner runs elsewhere. Reusing 401 would
-    # invite someone to add a login prompt to the viewer -- and
-    # manual_login blocks on a browser window the server cannot see.
-    from humble_catalog import choice_preview, humble_api
-
-    dbp = tmp_path / "t.db"
-    _seed(dbp)
-
-    def stale(client=None):
-        raise humble_api.NotLoggedIn("no usable HumbleBundle session")
-
-    monkeypatch.setattr(choice_preview, "fetch_choice", stale)
-    client = create_app(db_path=str(dbp)).test_client()
-    resp = client.post("/api/choice-preview", json={})
-    assert resp.status_code == 409
-    assert "login" in resp.get_json()["error"]
-
-
 def test_choice_preview_answers_400_for_a_month_it_cannot_read(tmp_path,
                                                                monkeypatch):
     from humble_catalog import choice_preview
     dbp = tmp_path / "t.db"
     _seed(dbp)
 
-    def boom(client=None):
+    def boom(http=None):
         raise ValueError("no Humble Choice month on offer")
 
     monkeypatch.setattr(choice_preview, "fetch_choice", boom)
@@ -2360,7 +2338,7 @@ def test_choice_preview_answers_502_for_an_upstream_failure(tmp_path,
     dbp = tmp_path / "t.db"
     _seed(dbp)
 
-    def boom(client=None):
+    def boom(http=None):
         raise requests.ConnectionError("humblebundle.com unreachable")
 
     monkeypatch.setattr(choice_preview, "fetch_choice", boom)

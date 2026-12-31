@@ -29,11 +29,19 @@ PLACEHOLDER = "placeholder"    # how Humble's empty filler entry is counted
 # many bundles. It is filler, not a product: stored, it became one ebook
 # linked to all of them (found 2026-12-30). Matched as the whole title.
 _PLACEHOLDER_TITLE = "no content"
+UNIDENTIFIED = "unidentified download"   # neither its files nor its names tell
+# The file platforms that make a download an item, as the order API had it.
+ITEM_PLATFORMS = frozenset({"ebook", "audio", "android"})
+# Humble files some book bundles' EPUBs under the platform "other"
+# (measured 2026-12-31), so for those the format decides.
+_VAGUE_PLATFORMS = frozenset({"other", ""})
+_BOOK_FORMATS = frozenset({"epub", "pdf", "mobi", "azw3", "prc", "cbz", "cbr"})
+_AUDIO_FORMATS = frozenset({"mp3", "flac", "m4a", "m4b", "ogg", "wav", "aac", "alac"})
 # Words in a bundle name or title that say "this download is reading or
-# listening matter". Every DRM-free download shares one `type`, a game's
-# build included, so the type alone says nothing (owner's decision: what
-# the data cannot identify is left out). "book bundle" covers "Humble
-# Book Bundle: ..."; the rest are the hints classify() already trusts.
+# listening matter". The library's own list does not tell a book from a
+# game, so these are the fallback for a download whose files are unknown
+# or say nothing. "book bundle" covers "Humble Book Bundle: ..."; the
+# rest are the hints classify() already trusts.
 _BOOK_HINTS = ("audiobook", "book bundle") + _COMIC_BUNDLE_HINTS
 
 
@@ -47,6 +55,8 @@ class LibraryItem:
     name: str                  # title
     type: str                  # classify(...) -- used only for NEW items
     bundles: tuple             # distinct subTitle values, sorted
+    formats: str = ""          # comma-joined, when its files are known
+    from_files: bool = False   # True when `type` came from those files
 
 
 @dataclass(frozen=True)
@@ -65,7 +75,7 @@ class Library:
     items: tuple
     keys: tuple
     left_out: dict             # entitlement type, or GIFTED / GIFTED_KEY /
-                               # PLACEHOLDER, -> count left out
+                               # PLACEHOLDER / UNIDENTIFIED, -> count left out
 
 
 def _required(mapping, field, where):
@@ -138,18 +148,6 @@ def check_complete(entitlements, total_docs):
             f"Humble reported {total_docs} library entries but {arrived} arrived")
 
 
-def _kind_from_fields(entitlement):
-    """The kind a library field states outright, or None.
-
-    The spec's second rule for keeping a download. Probed 2026-11-24 by
-    shape and counts only: no field separates books from game downloads
-    (itemType, deliveryMethods and the download entitlement's own fields
-    are the same for both), so this finds nothing. See the 2026-11-24
-    trail learning.
-    """
-    return None
-
-
 def _given_away(child):
     """True when Humble says this key or download was given to someone.
 
@@ -161,18 +159,51 @@ def _given_away(child):
     return shapes.as_text(shapes.as_mapping(child).get("giftStatus")) == "gifted"
 
 
-def _book_evidence(entitlements, known):
-    """True when a download's group carries positive evidence of a book."""
-    first = entitlements[0]
-    if first["contentId"] in known:
-        return True
-    for entry in entitlements:
-        if _kind_from_fields(entry["raw"]):
-            return True
-        words = f"{entry['subTitle'] or ''} {entry['title']}".lower()
-        if any(hint in words for hint in _BOOK_HINTS):
-            return True
-    return False
+def _hinted(group):
+    """True when a bundle name or title in the group says "book"."""
+    return any(hint in f"{entry['subTitle'] or ''} {entry['title']}".lower()
+               for entry in group for hint in _BOOK_HINTS)
+
+
+def item_platforms(files):
+    """What a download's files make it, as platforms classify() reads.
+
+    Empty for a download that is not an item (a game, a video), and None
+    when its files are unknown or settle nothing.
+    """
+    platforms, formats = files or ((), ())
+    if ITEM_PLATFORMS & set(platforms):
+        return frozenset(platforms)
+    if set(platforms) - _VAGUE_PLATFORMS:
+        return frozenset()
+    if _BOOK_FORMATS & set(formats):
+        return frozenset({"ebook"})
+    if _AUDIO_FORMATS & set(formats):
+        return frozenset({"audio"})
+    return None
+
+
+def is_product(entitlement):
+    """True for a download that could be a book: no key, no filler."""
+    entitlement = shapes.as_mapping(entitlement)
+    title = shapes.as_text(entitlement.get("title")) or ""
+    return (entitlement.get("type") == DOWNLOAD
+            and title.strip().lower() != _PLACEHOLDER_TITLE)
+
+
+def download_ids(entitlement):
+    """The ids of an entitlement's downloads, which its files go by."""
+    holder = shapes.as_mapping(shapes.as_mapping(entitlement).get("entitlements"))
+    ids = (shapes.as_text(shapes.as_mapping(d).get("id"))
+           for d in shapes.as_list(holder.get("downloads")))
+    return [i for i in ids if i]
+
+
+def _file_type(group, platforms, formats):
+    """classify() over every bundle; "ebook" never demotes a comic."""
+    kinds = [classify(e["subTitle"] or "", platforms, formats, e["title"])
+             for e in group]
+    return "comic" if "comic" in kinds else kinds[0]
 
 
 def _new_type(sub_title, title):
@@ -181,12 +212,14 @@ def _new_type(sub_title, title):
     return classify(sub_title or "", platforms, set(), title)
 
 
-def parse_library(entitlements, known):
+def parse_library(entitlements, known, files=None):
     """The items, keys and left-out counts in a list of entitlements.
 
     `known` is every machine_name the catalog already accounts for
     (items and merges): the old order data classified those, which is
-    the first and strongest evidence a download is a book.
+    the first and strongest evidence a download is a book. `files` is
+    {contentId: (platforms, formats)} for the downloads whose files are
+    known, which is the next strongest; names come last.
     """
     downloads = {}            # contentId -> [entry, ...], in input order
     keys = []
@@ -228,8 +261,8 @@ def parse_library(entitlements, known):
             if entry["title"].strip().lower() == _PLACEHOLDER_TITLE:
                 left_out[PLACEHOLDER] += 1
                 continue
-            files = shapes.as_list(holder.get("downloads"))
-            if files and all(_given_away(f) for f in files):
+            held = shapes.as_list(holder.get("downloads"))
+            if held and all(_given_away(d) for d in held):
                 left_out[GIFTED] += 1
                 continue
             downloads.setdefault(entry["contentId"], []).append(entry)
@@ -237,14 +270,24 @@ def parse_library(entitlements, known):
             left_out[entry["type"] or NO_TYPE] += 1
     items = []
     for content_id, group in downloads.items():
-        if not _book_evidence(group, known):
-            left_out[DOWNLOAD] += len(group)
-            continue
+        found = (files or {}).get(content_id)
+        platforms = item_platforms(found)
+        if content_id not in known:
+            if platforms is None and not _hinted(group):
+                unknown = files is not None and found is None
+                left_out[UNIDENTIFIED if unknown else DOWNLOAD] += len(group)
+                continue
+            if platforms is not None and not platforms:
+                left_out[DOWNLOAD] += len(group)
+                continue
         first = group[0]
+        formats = frozenset(found[1]) if found and platforms else frozenset()
         items.append(LibraryItem(
             machine_name=content_id,
             name=first["title"],
-            type=_new_type(first["subTitle"], first["title"]),
-            bundles=tuple(sorted({e["subTitle"] for e in group} - {None}))))
+            type=(_file_type(group, platforms, formats) if platforms
+                  else _new_type(first["subTitle"], first["title"])),
+            bundles=tuple(sorted({e["subTitle"] for e in group} - {None})),
+            formats=",".join(sorted(formats)), from_files=bool(platforms)))
     return Library(items=tuple(items), keys=tuple(keys),
                    left_out=dict(left_out))

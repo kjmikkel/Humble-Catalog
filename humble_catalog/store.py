@@ -7,12 +7,10 @@ never written; a merged-away machine_name links its bundle to the item it
 was merged into rather than coming back; items missing from the library
 are not deleted.
 
-One rule is narrower than the old one, on purpose. The order harvest
-re-ran classify() on every item each time, because each order said which
-platforms and formats an item came in. The library says neither, so
-classify() here sees only names -- and on names alone it can promote
-nothing and demote an audiobook or comic to an ebook. An existing item's
-type is therefore never recomputed.
+An existing item's type is recomputed only from its files. Names alone
+can promote nothing and demote an audiobook or comic to an ebook, so a
+type guessed from names is never written over one already there. Nor is
+one the old orders settled, nor one the owner set by hand.
 """
 import json
 from dataclasses import dataclass
@@ -31,7 +29,7 @@ def _store_item(conn, item, old=None):
     """Write one LibraryItem; returns 1 if it inserted a new item.
 
     `old` is what the retired order cache knew about it (see
-    extract._order_details); used only when the item is (re)created.
+    old_orders.read); written only when the item is (re)created.
     """
     tomb = conn.execute("SELECT kept_item_id FROM merges WHERE dropped_machine_name=?",
                         (item.machine_name,)).fetchone()
@@ -42,6 +40,10 @@ def _store_item(conn, item, old=None):
         item_id = tomb["kept_item_id"]
     elif row is not None:
         item_id = row["id"]
+        if item.from_files and not old:
+            conn.execute(
+                "UPDATE items SET type=? WHERE id=? AND type_overridden=0 "
+                "AND NOT (type='comic' AND ?='ebook')", (item.type, item_id, item.type))
     else:
         new = 1
         old = old or {}
@@ -50,7 +52,7 @@ def _store_item(conn, item, old=None):
         item_id = conn.execute(
             "INSERT INTO items (machine_name, name, type, publisher, cover_url) "
             "VALUES (?,?,?,?,?)",
-            (item.machine_name, item.name, old.get("type") or item.type,
+            (item.machine_name, old.get("title") or item.name, old.get("type") or item.type,
              old.get("publisher"), old.get("cover_url"))).lastrowid
         conn.execute("INSERT INTO enrichment (item_id) VALUES (?)", (item_id,))
         # Only on re-creation (a rebuild after reset): a live item takes the
@@ -65,14 +67,22 @@ def _store_item(conn, item, old=None):
                 "read_status=COALESCE(?, 'unread') WHERE id=?",
                 (saved["my_rating"], saved["user_tags"], saved["user_comment"],
                  saved["read_status"], item_id))
-    if tomb is None and not conn.execute(
-            "SELECT 1 FROM downloads WHERE item_id=? AND kind='humble'",
-            (item_id,)).fetchone():
-        # Formats empty: the library does not say which a book comes in.
-        conn.execute("INSERT INTO downloads (item_id, kind, url, formats) "
-                     "VALUES (?, 'humble', ?, ?)",
-                     (item_id, db.LIBRARY_URL, (old or {}).get("formats", "")))
-    for name in item.bundles:
+    if tomb is None:
+        formats = (old or {}).get("formats") or item.formats
+        if not conn.execute("SELECT 1 FROM downloads WHERE item_id=? AND kind='humble'",
+                            (item_id,)).fetchone():
+            conn.execute("INSERT INTO downloads (item_id, kind, url, formats) "
+                         "VALUES (?, 'humble', ?, ?)", (item_id, db.LIBRARY_URL, formats))
+        elif formats:
+            # Only where nothing was known: the files are read after the
+            # item in a catalog that predates library_files.
+            conn.execute("UPDATE downloads SET formats=? WHERE item_id=? "
+                         "AND kind='humble' AND COALESCE(formats, '')=''",
+                         (formats, item_id))
+    # The old orders name bundles the library no longer does; they are
+    # added only with the item, like the rest of what those orders knew.
+    for name in sorted(set(item.bundles) | (set((old or {}).get("bundles", ()))
+                                            if new else set())):
         conn.execute("INSERT OR IGNORE INTO bundles (name) VALUES (?)", (name,))
         conn.execute("INSERT OR IGNORE INTO item_bundles (item_id, bundle_name) "
                      "VALUES (?,?)", (item_id, name))
@@ -148,9 +158,9 @@ def _forget_departed_keys(conn, fetched_ids):
 def store_library(conn, parsed, entitlements, fetched_at, details=None):
     """Write a parsed library and its raw entitlements, in one transaction.
 
-    `parsed` is library.parse_library(entitlements, ...). Keys are
-    replaced wholesale: the library lists every key the owner holds, so
-    one missing from it is gone. On the first harvest after schema 14 the
+    `parsed` is library.parse_library(entitlements, ...), plus what only
+    the old orders still list. Keys are replaced wholesale, so one in
+    neither is gone. On the first harvest after schema 14 the
     order-API keys and hides are retired here (see _swap_hides).
     """
     conn.commit()

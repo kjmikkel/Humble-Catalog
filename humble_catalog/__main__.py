@@ -256,9 +256,8 @@ def main():
                     "are matched by title and only approximately, so treat "
                     "the counts as a strong hint and check anything you "
                     "would base a purchase on. Run 'import-games' first or "
-                    "every game reads as new. Read-only, but it needs your "
-                    "Humble login -- Choice pages carry nothing when signed "
-                    "out.")
+                    "every game reads as new. Read-only, and it needs no "
+                    "Humble login.")
     sub.add_parser(
         "import-games",
         help="Import your Steam/Heroic game libraries, so `bundle` can "

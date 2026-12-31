@@ -1,7 +1,8 @@
+import re
 import socket
 import subprocess
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -43,9 +44,8 @@ class HumbleClient:
     def _wait(self):
         """Hold off until `delay` has passed since the last request.
 
-        Shared by _get and get_page so politeness toward Humble is a
-        property of the client rather than something each caller
-        remembers.
+        Politeness toward Humble is a property of the client rather than
+        something each caller remembers.
         """
         if self._last is not None:
             wait = self._last + self.delay - time.monotonic()
@@ -59,22 +59,6 @@ class HumbleClient:
         if resp.status_code != 200 or "json" not in resp.headers.get("Content-Type", ""):
             raise NotLoggedIn(f"GET {path} -> {resp.status_code}")
         return resp.json()
-
-    def get_page(self, path):
-        """The HTML body of a page on the Humble site.
-
-        The HTML sibling of _get, for the one page whose data is embedded
-        in markup rather than served as JSON. It cannot check the content
-        type the way _get does -- HTML is the expected answer -- so a
-        non-200 is the only signal available here; a signed-out session is
-        caught by logged_in() before this is ever called.
-        """
-        self._wait()
-        resp = self.http.get(f"{BASE}{path}", timeout=30)
-        self._last = time.monotonic()
-        if resp.status_code != 200:
-            raise NotLoggedIn(f"GET {path} -> {resp.status_code}")
-        return resp.text
 
     def logged_in(self):
         """True when Humble's session check names a signed-in session.
@@ -97,6 +81,9 @@ class LibraryFetch:
     purchases: object = None   # [PurchaseLine] of orders not known yet, or
                                # None when the order history was not read
     purchases_error: object = None   # why not; safe to print
+    files: dict = field(default_factory=dict)   # download id -> (platforms,
+                                                # formats), sorted, lowercase
+    files_error: object = None       # why some are missing; safe to print
 
 
 # Runs inside the Library page, so the request carries the page's own
@@ -118,6 +105,13 @@ _ORDERS_JS = """async (page) => {
                         {headers: {RSC: "1"}, credentials: "same-origin"});
   return {status: r.status, url: r.url, text: await r.text()};
 }"""
+# One purchase's own page: the only place that says what each file is.
+_FILES_JS = """async (id) => {
+  const r = await fetch("/home/library/" + encodeURIComponent(id),
+                        {headers: {RSC: "1"}, credentials: "same-origin"});
+  return {status: r.status, url: r.url, text: await r.text()};
+}"""
+_PRODUCT_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _MAX_ORDER_PAGES = 200         # six orders each; ends a count gone wrong
 
 # Headers the replay carries over. The browser sets the rest itself, the
@@ -303,14 +297,66 @@ def _fetch_orders(page, delay, known):
     raise MalformedOrders(f"more than {_MAX_ORDER_PAGES} order pages")
 
 
-def _fetch_all(page, delay, page_size, known_orders):
-    """The library, then the order history, which can only fail quietly.
+def _files_on(text):
+    """{download id: (platforms, formats)} on one purchase's page."""
+    files = {}
+    for found in rsc.resolved_dicts(text):
+        download_id = as_text(found.get("id"))
+        # Only the entitlement itself carries both of these. Its file list
+        # can be null (15 of 1,038, measured 2026-12-31): read, and empty.
+        if (not download_id or "redeemable" not in found
+                or not isinstance(found.get("downloads", ""), (list, type(None)))):
+            continue
+        platforms, formats = set(), set()
+        for download in as_list(found.get("downloads")):
+            download = as_mapping(download)
+            platforms.add((as_text(download.get("platform")) or "").lower())
+            for struct in as_list(download.get("downloadStruct")):
+                formats.add((as_text(as_mapping(struct).get("name")) or "").lower())
+        files[download_id] = (tuple(sorted(platforms - {""})),
+                              tuple(sorted(formats - {""})))
+    return files
 
-    The dates are an extra: losing them must not cost the harvest. An
-    error this module wrote is safe to show; any other is named by its
-    type alone, since its text could quote an order.
+
+def _fetch_files(page, delay, products):
+    """(files, error): what each purchase in `products` holds.
+
+    Stops at the first failure and keeps what it has: each page stands
+    alone, and the next harvest asks again for the ones not read.
+    """
+    files = {}
+    products = [p for p in products if _PRODUCT_ID.fullmatch(p)]
+    if products:
+        print(f"Reading what is in {len(products)} "
+              f"purchase{'' if len(products) == 1 else 's'} not seen before...")
+    for number, product in enumerate(products, 1):
+        time.sleep(delay)
+        try:
+            answer = as_mapping(page.evaluate(_FILES_JS, product))
+            if answer.get("status") != 200 or _signed_out(as_text(answer.get("url"))):
+                return files, f"purchase page {number} -> {answer.get('status')}"
+            found = _files_on(as_text(answer.get("text")) or "")
+        except Exception as exc:      # by type alone: its text could quote a title
+            return files, f"purchase page {number}: {type(exc).__name__}"
+        if not found:
+            return files, (f"purchase page {number} held no downloads; "
+                           "Humble may have changed the page")
+        files.update(found)
+    return files, None
+
+
+def _fetch_all(page, delay, page_size, known_orders, wanted=None):
+    """The library, then what can only fail quietly: files and dates.
+
+    Both are extras: losing them must not cost the harvest. An error this
+    module wrote is safe to show; any other is named by its type alone,
+    since its text could quote an order. `wanted(entitlements)` names the
+    purchases whose files the caller does not know yet.
     """
     fetched = _fetch_pages(page, delay, page_size)
+    if wanted is not None:
+        files, error = _fetch_files(page, delay, wanted(fetched.entitlements))
+        fetched = replace(fetched, files=files, files_error=error)
     try:
         return replace(fetched, purchases=_fetch_orders(page, delay, known_orders))
     except MalformedOrders as exc:
@@ -320,7 +366,7 @@ def _fetch_all(page, delay, page_size, known_orders):
 
 
 def fetch_library(profile_dir=".playwright-profile", delay=4.0, page_size=_PAGE_SIZE,
-                  known_orders=frozenset(), _page=None):
+                  known_orders=frozenset(), wanted=None, _page=None):
     """Every library entitlement, fetched through the Library page itself.
 
     The Server Action id is a build hash that changes on Humble deploys,
@@ -328,11 +374,12 @@ def fetch_library(profile_dir=".playwright-profile", delay=4.0, page_size=_PAGE_
     request is replayed in the page with a larger page size. Completeness
     is the caller's check (library.check_complete) against total_docs.
 
-    The same window then reads the order history for purchase dates, up
-    to the orders in `known_orders`.
+    The same window then reads the pages of the purchases `wanted` names,
+    and the order history for purchase dates, up to the orders in
+    `known_orders`.
     """
     if _page is not None:
-        return _fetch_all(_page, delay, page_size, known_orders)
+        return _fetch_all(_page, delay, page_size, known_orders, wanted)
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         # Visible, not headless: Humble answers every Library Server Action
@@ -341,7 +388,7 @@ def fetch_library(profile_dir=".playwright-profile", delay=4.0, page_size=_PAGE_
         ctx = p.chromium.launch_persistent_context(profile_dir, headless=False)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            return _fetch_all(page, delay, page_size, known_orders)
+            return _fetch_all(page, delay, page_size, known_orders, wanted)
         finally:
             ctx.close()
 

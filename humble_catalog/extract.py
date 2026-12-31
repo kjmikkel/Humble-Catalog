@@ -1,24 +1,21 @@
 import functools
 import json
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 
-from humble_catalog import (covers, db, humble_api, library, outbound,
-                            purchases, store)
-from humble_catalog.classify import classify
+from humble_catalog import (covers, db, humble_api, library, old_orders,
+                            outbound, purchases, store)
 from humble_catalog.progress import Progress
-from humble_catalog.shapes import as_list, as_mapping, as_text
+from humble_catalog.shapes import as_mapping, as_text
 
 # Generous for cover art - the icons Humble serves run well under a
 # megabyte - and small enough that a hostile endpoint cannot spend the
 # machine's memory on one item.
 MAX_COVER_BYTES = 8 * 1024 * 1024
-
-# Download platforms in the old order cache that made a subproduct an item.
-_ITEM_PLATFORMS = {"ebook", "audio", "android"}
 
 def run(db_path="catalog.db", covers_dir="covers", fetch=None, refetch=False,
         allow_login=True, _http=None):
@@ -34,17 +31,23 @@ def run(db_path="catalog.db", covers_dir="covers", fetch=None, refetch=False,
     # locked". Closing rolls the pending transaction back.
     conn = db.connect(db_path)
     try:
+        old = old_orders.read(conn)
         fetched = _fetch(functools.partial(
             fetch or humble_api.fetch_library,
-            known_orders=purchases.known_orders(conn)), allow_login)
+            known_orders=purchases.known_orders(conn),
+            wanted=functools.partial(_purchases_to_read, conn, old)), allow_login)
         entitlements = fetched.entitlements
         library.check_complete(entitlements, fetched.total_docs)
-        details = _order_details(conn)
-        parsed = library.parse_library(entitlements, _known(conn, details))
+        # Kept whatever happens next: true of the download either way, and
+        # a page read once need not be asked for again.
+        conn.executemany(
+            "INSERT OR REPLACE INTO library_files VALUES (?,?,?)",
+            [(i, ",".join(platforms), ",".join(formats))
+             for i, (platforms, formats) in fetched.files.items()])
+        conn.commit()
+        parsed = _parse(conn, old, entitlements)
         _refuse_an_emptied_catalog(conn, entitlements, parsed)
-        result = store.store_library(conn, parsed, entitlements,
-                                     datetime.now(timezone.utc).isoformat(),
-                                     details=details)
+        result = _store(conn, old, entitlements, parsed)
         new_orders = purchases.store_lines(conn, fetched.purchases or [])
         conn.commit()
         http = _http if _http is not None else _cover_session()
@@ -52,6 +55,18 @@ def run(db_path="catalog.db", covers_dir="covers", fetch=None, refetch=False,
         print(f"Fetched {len(entitlements)} library entries: {result.new_items} "
               f"new items, {result.keys} keys. Left out: "
               f"{_left_out_summary(parsed.left_out)}. Covers downloaded: {downloaded}.")
+        unidentified = parsed.left_out.get(library.UNIDENTIFIED, 0)
+        if fetched.files_error:
+            print(f"Not every new purchase could be read: {fetched.files_error}.")
+        if unidentified:
+            print(f"{unidentified} download{'' if unidentified == 1 else 's'} could "
+                  f"not be identified and {'was' if unidentified == 1 else 'were'} "
+                  "left out" + ("; the next extract tries again."
+                                if fetched.files_error else
+                                ": neither its files nor its names say what it is."
+                                if unidentified == 1 else
+                                ": neither their files nor their names say "
+                                "what they are."))
         if fetched.purchases_error:
             print("Purchase dates were not updated: "
                   f"{fetched.purchases_error}.")
@@ -109,47 +124,7 @@ def _left_out_summary(left_out):
     return ", ".join(f"{kind} {n}" for kind, n in sorted(left_out.items()))
 
 
-def _order_details(conn):
-    """What the old order cache knew about each book, audio and app item.
-
-    machine_name -> {type, formats, publisher, cover_url}, read the way the
-    retired order parser read it. raw_orders survives a `reset`, and the
-    library list carries none of this, so it is what a rebuilt item gets.
-    """
-    seen = {}
-    for (raw,) in conn.execute("SELECT json FROM raw_orders ORDER BY gamekey"):
-        try:
-            order = as_mapping(json.loads(raw))
-        except ValueError:
-            continue
-        bundle = as_text(as_mapping(order.get("product")).get("human_name")) or ""
-        for sub in as_list(order.get("subproducts")):
-            sub = as_mapping(sub)
-            name = as_text(sub.get("machine_name"))
-            platforms, formats = set(), set()
-            for dl in as_list(sub.get("downloads")):
-                dl = as_mapping(dl)
-                platforms.add(as_text(dl.get("platform")) or "")
-                for struct in as_list(dl.get("download_struct")):
-                    fmt = as_text(as_mapping(struct).get("name"))
-                    if fmt:
-                        formats.add(fmt.lower())
-            if not name or not platforms & _ITEM_PLATFORMS:
-                continue
-            entry = seen.setdefault(name, {
-                "bundle": bundle, "title": as_text(sub.get("human_name")) or "",
-                "platforms": set(), "formats": set(),
-                "publisher": as_text(as_mapping(sub.get("payee")).get("human_name")),
-                "cover_url": as_text(sub.get("icon"))})
-            entry["platforms"] |= platforms
-            entry["formats"] |= formats
-    return {name: {"type": classify(e["bundle"], e["platforms"], e["formats"], e["title"]),
-                   "formats": ",".join(sorted(e["formats"])),
-                   "publisher": e["publisher"], "cover_url": e["cover_url"]}
-            for name, e in seen.items()}
-
-
-def _known(conn, details=None):
+def _known(conn, old):
     """Every machine_name the catalog already accounts for as an item.
 
     Items and merges first. After a `reset` both are empty, so the owner's
@@ -161,8 +136,57 @@ def _known(conn, details=None):
         "SELECT machine_name FROM items "
         "UNION SELECT dropped_machine_name FROM merges "
         "UNION SELECT machine_name FROM user_item_data")}
-    known |= set(_order_details(conn) if details is None else details)
-    return frozenset(known)
+    return frozenset(known | set(old.items))
+
+
+def _read_files(conn):
+    """{download id: (platforms, formats)} from every purchase page read."""
+    return {r[0]: (set(filter(None, r[1].split(","))), set(filter(None, r[2].split(","))))
+            for r in conn.execute(
+                "SELECT download_id, platforms, formats FROM library_files")}
+
+
+def _files_by_product(conn, old, entitlements):
+    """{contentId: (platforms, formats)}, from the old orders or a page."""
+    read, files = _read_files(conn), {}
+    for entry in entitlements:
+        found = [read[i] for i in library.download_ids(entry) if i in read]
+        name = as_text(as_mapping(entry).get("contentId"))
+        if name is None or name in old.files or not found:
+            continue
+        platforms, formats = files.setdefault(name, (set(), set()))
+        for some_platforms, some_formats in found:
+            platforms |= some_platforms
+            formats |= some_formats
+    # A download Humble lists no files for stays unidentified, so it is
+    # counted as that rather than passed off as a game.
+    files = {name: found for name, found in files.items() if any(found)}
+    return {**files, **old.files}
+
+
+def _purchases_to_read(conn, old, entitlements):
+    """The purchase pages holding a download nothing describes yet."""
+    read = _read_files(conn)
+    wanted = {as_text(as_mapping(e).get("productEntitlementId")): None
+              for e in entitlements
+              if library.is_product(e)
+              and as_text(as_mapping(e).get("contentId")) not in old.files
+              and not all(i in read for i in library.download_ids(e))}
+    return [product for product in wanted if product]
+
+
+def _parse(conn, old, entitlements):
+    return library.parse_library(entitlements, _known(conn, old),
+                                 _files_by_product(conn, old, entitlements))
+
+
+def _store(conn, old, entitlements, parsed):
+    """Store the library plus what only the old orders still list."""
+    items, keys = old_orders.delisted(old, entitlements, parsed)
+    parsed = replace(parsed, items=parsed.items + items, keys=parsed.keys + keys)
+    return store.store_library(conn, parsed, entitlements,
+                               datetime.now(timezone.utc).isoformat(),
+                               details=old.items)
 
 
 def _cover_session():
@@ -189,11 +213,10 @@ def _reparse_cached(conn):
     entitlements = [json.loads(r[0]) for r in conn.execute(
         "SELECT json FROM raw_library ORDER BY entitlement_id")]
     if not entitlements:
-        return  # fresh database: nothing cached, keep first-run output clean
-    details = _order_details(conn)
-    parsed = library.parse_library(entitlements, _known(conn, details))
-    store.store_library(conn, parsed, entitlements,
-                        datetime.now(timezone.utc).isoformat(), details=details)
+        print("Nothing cached to rebuild from; run extract first.")
+        return
+    old = old_orders.read(conn)
+    _store(conn, old, entitlements, _parse(conn, old, entitlements))
     print(f"Re-parsed {len(entitlements)} cached library entries.")
 
 
